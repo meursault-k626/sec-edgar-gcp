@@ -1,0 +1,7 @@
+# Pinned to compatible ranges: upper bound prevents a silent major-version jump,
+# lower bound is the minimum carrying APIs ingest.py actually calls.
+requests>=2.32,<3                      # SEC + FRED + Frankfurter HTTP, HEAD manifest check
+google-cloud-storage>=3.0,<4           # raw/ uploads, state/manifest.json  (NOTE: 3.x, not 2.x)
+google-cloud-bigquery>=3.25,<4         # load_table_from_file into sec_staging
+beautifulsoup4>=4.12,<5                # SIC code list: parse HTML <table> (§5.2 item 4)
+lxml>=5.2,<7                           # bs4 parser backend; far faster than html.parser

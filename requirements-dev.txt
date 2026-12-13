@@ -1,0 +1,4 @@
+-r ingest/requirements.txt             # lint against the real runtime deps
+ruff>=0.6,<1                           # lint + format check
+pytest>=8.2,<10                        # quarters() / quarter_start() unit tests
+responses>=0.25,<1                     # mock SEC HEAD + FRED without network calls in CI
