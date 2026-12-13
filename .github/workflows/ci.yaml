@@ -1,0 +1,47 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  terraform-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "1.17.x", terraform_wrapper: false }
+      # Keep this in step with whatever `terraform version` reports locally.
+      # Terraform writes a state-file version stamp: state written by a newer CLI
+      # cannot be read by an older one, so a local/CI split corrupts the workflow
+      # the first time CI touches state. 1.17.x is current; `>= 1.6` in the
+      # required_version blocks is the floor, not the pin.
+      - run: terraform fmt -check -recursive terraform/
+      - run: |
+          cd terraform
+          terraform init -backend=false
+          terraform validate
+
+  ingest-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      # Proves the pins actually resolve together on a clean interpreter. 
+      # Check if storage 2.x -> 3.x jump.
+
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check ingest/
+      - run: ruff format --check ingest/
+      - run: python -m py_compile ingest/ingest.py
+      - run: pytest -q          # no-op until tests exist; fails loudly once they do
+
+  dataform-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: npm i -g @dataform/cli && dataform compile
+

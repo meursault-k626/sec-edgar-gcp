@@ -1,0 +1,64 @@
+name: CD
+on:
+  push:
+    branches: [main]
+    paths: ["ingest/**", "terraform/**", "workflows/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # Required for keyless GCP Workload Identity Federation
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      ingest: ${{ steps.filter.outputs.ingest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            ingest:
+              - 'ingest/**'
+
+  build-ingest:
+    needs: [changes]
+    # NOTE: do NOT write `contains(github.event.head_commit.modified, 'ingest/')`.
+    # `modified` is an array of exact full paths ("ingest/ingest.py"), and `contains`
+    # on an array tests MEMBERSHIP, not prefix — so that condition never matches, the
+    # build silently skips, and terraform-apply's `|| skipped` guard lets the deploy
+    # proceed against a stale image. Fails quietly, which is the worst kind.
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.ingest == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_CD_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: |
+          gcloud builds submit ./ingest \
+            --tag "us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/sec-ingest/ingest:${{ github.sha }}" \
+            --tag "us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/sec-ingest/ingest:latest"
+
+  terraform-apply:
+    needs: [changes, build-ingest]
+    if: always() && needs.build-ingest.result != 'failure' && needs.build-ingest.result != 'cancelled'
+    runs-on: ubuntu-latest
+    environment: production # Add manual approval gate in GitHub Repo Settings -> Environments
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_CD_SA }}
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "1.17.x" }
+      - run: |
+          cd terraform
+          terraform init
+          terraform plan -out=tfplan
+          terraform apply -auto-approve tfplan

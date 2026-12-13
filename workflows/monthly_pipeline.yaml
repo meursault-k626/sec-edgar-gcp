@@ -1,0 +1,54 @@
+main:
+  steps:
+    - init:
+        assign:
+          - project: ${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}
+          - region: "us-central1"
+          - bucket: ${project + "-sec-raw"}
+          - job_name: "sec-edgar-ingest"
+          - df_repo: "sec-edgar-gcp"
+          - release_cfg: ${"projects/" + project + "/locations/" + region + "/repositories/" + df_repo + "/releaseConfigs/prod"}
+
+    - run_ingest_job:
+        call: googleapis.run.v2.projects.locations.jobs.run
+        args:
+          name: ${"projects/" + project + "/locations/" + region + "/jobs/" + job_name}
+        result: job_exec
+
+    - read_summary:
+        call: http.get
+        args:
+          url: ${"https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/state%2Frun_summary.json?alt=media"}
+          auth: { type: OAuth2 }
+        result: summary_resp
+
+    - check_if_changed:
+        switch:
+          - condition: ${not summary_resp.body.needs_transform}
+            return:
+              status: "SKIPPED_NO_CHANGES"
+              summary: ${summary_resp.body}
+
+    - compile_dataform:
+        call: http.post
+        args:
+          url: ${"https://dataform.googleapis.com/v1beta1/projects/" + project + "/locations/" + region + "/repositories/" + df_repo + "/compilationResults"}
+          auth: { type: OAuth2 }
+          body:
+            releaseConfig: ${release_cfg}
+        result: compilation
+
+    - invoke_dataform:
+        call: http.post
+        args:
+          url: ${"https://dataform.googleapis.com/v1beta1/projects/" + project + "/locations/" + region + "/repositories/" + df_repo + "/workflowInvocations"}
+          auth: { type: OAuth2 }
+          body:
+            compilationResult: ${compilation.body.name}
+        result: invocation
+
+    - done:
+        return:
+          status: "DATAFORM_TRIGGERED"
+          changed_quarters: ${summary_resp.body.changed_quarters}
+          invocation: ${invocation.body.name}
