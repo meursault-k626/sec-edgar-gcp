@@ -1,0 +1,5 @@
+defaultProject: sec-edgar-gcp-01
+defaultLocation: us-central1
+defaultDataset: sec_gold
+defaultAssertionDataset: sec_quarantine
+dataformCoreVersion: 3.0.0

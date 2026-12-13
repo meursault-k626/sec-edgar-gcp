@@ -1,0 +1,25 @@
+# Terraform state, providers & local vars (NEVER commit)
+**/.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+override.tf
+override.tf.json
+terraform.tfvars
+*.auto.tfvars
+
+# Secrets & credentials (NEVER commit)
+.env
+.env.*
+*.pem
+*.key
+*-key.json
+*credentials*.json
+
+# Python / local data / Node (Dataform CLI)
+.venv/
+__pycache__/
+*.py[cod]
+data/
+node_modules/
+.DS_Store
