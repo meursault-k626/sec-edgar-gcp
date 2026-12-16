@@ -27,7 +27,8 @@ ordered AS (
 )
 SELECT
   cik, company_name, sic, sector, industry, country_hq, state_hq, afs,
-  filed_date AS valid_from,
+  -- Open-left first version (Kimball SCD2) so comparative periods filed after period-end still match.
+  IF(prev_attrs IS NULL, DATE '1900-01-01', filed_date) AS valid_from,
   LEAD(filed_date) OVER (PARTITION BY cik ORDER BY filed_date) AS valid_to,
   LEAD(filed_date) OVER (PARTITION BY cik ORDER BY filed_date) IS NULL AS is_current
 FROM ordered
