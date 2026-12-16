@@ -7,10 +7,22 @@ config {
   }
 }
 
+WITH cleaned AS (
+  SELECT
+    SAFE_CAST(sic AS INT64) AS sic,
+    -- Collapse internal whitespace/newlines from scraped SEC HTML cells.
+    REGEXP_REPLACE(TRIM(office), r'\s+', ' ') AS raw_office,
+    REGEXP_REPLACE(TRIM(title),  r'\s+', ' ') AS raw_title
+  FROM ${ref("sec_staging", "sic_codes_stg")}
+  WHERE SAFE_CAST(sic AS INT64) IS NOT NULL
+)
 SELECT
-  SAFE_CAST(sic AS INT64) AS sic,
-  -- Collapse internal whitespace/newlines from scraped SEC HTML cells.
-  REGEXP_REPLACE(TRIM(office), r'\s+', ' ') AS sector,
-  REGEXP_REPLACE(TRIM(title),  r'\s+', ' ') AS industry
-FROM ${ref("sec_staging", "sic_codes_stg")}
-WHERE SAFE_CAST(sic AS INT64) IS NOT NULL
+  sic,
+  CASE raw_office
+    WHEN 'Office of Finance or Office of Crypto Assets'                   THEN 'Finance & Crypto'
+    WHEN 'Office of Trade & Services or Office of Energy & Transportation' THEN 'Business Services'
+    WHEN 'Multiple Offices'                                                THEN 'Blank Checks (SPAC)'
+    ELSE REGEXP_REPLACE(raw_office, r'^Office of ', '')
+  END AS sector,
+  INITCAP(raw_title) AS industry
+FROM cleaned
