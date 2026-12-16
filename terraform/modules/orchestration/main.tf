@@ -6,6 +6,7 @@ resource "google_service_account" "orch_sa" {
 resource "google_project_iam_member" "orch_roles" {
   for_each = toset([
     "roles/run.invoker",       # Execute sec-edgar-ingest Cloud Run Job
+    "roles/run.viewer",        # Poll Cloud Run long-running operations (run.operations.get)
     "roles/dataform.editor",   # Create compilationResults & workflowInvocations
     "roles/workflows.invoker", # Cloud Scheduler -> Workflows trigger
   ])
