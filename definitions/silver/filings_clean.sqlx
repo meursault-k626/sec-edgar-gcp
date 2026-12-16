@@ -26,3 +26,4 @@ SELECT
 FROM ${ref("sec_bronze", "sub")} s
 WHERE s.cik IS NOT NULL
   AND SAFE.PARSE_DATE('%Y%m%d', s.filed) IS NOT NULL
+  AND REGEXP_REPLACE(UPPER(TRIM(s.form)), r'/A$', '') IN ('10-K', '10-Q', '20-F', '40-F', '10-KT')
