@@ -1,0 +1,46 @@
+config {
+  type: "table",
+  schema: "sec_star",
+  description: "Metric dimension covering the 28 canonical financial measures and their additivity rules.",
+  assertions: {
+    uniqueKey: ["metric_sk"]
+  }
+}
+
+SELECT
+  ROW_NUMBER() OVER (ORDER BY metric) AS metric_sk,
+  metric,
+  statement,
+  unit_type,
+  -- Additivity stops BI tools from summing EPS or share counts across companies.
+  unit_type = 'monetary' AS is_additive
+FROM UNNEST([
+  STRUCT('revenue' AS metric, 'IS' AS statement, 'monetary' AS unit_type),
+  ('net_income', 'IS', 'monetary'),
+  ('operating_income', 'IS', 'monetary'),
+  ('pretax_income', 'IS', 'monetary'),
+  ('income_tax_expense', 'IS', 'monetary'),
+  ('sga_expense', 'IS', 'monetary'),
+  ('operating_expenses', 'IS', 'monetary'),
+  ('gross_profit', 'IS', 'monetary'),
+  ('interest_expense', 'IS', 'monetary'),
+  ('assets', 'BS', 'monetary'),
+  ('liabilities', 'BS', 'monetary'),
+  ('equity', 'BS', 'monetary'),
+  ('cash', 'BS', 'monetary'),
+  ('current_assets', 'BS', 'monetary'),
+  ('current_liabilities', 'BS', 'monetary'),
+  ('retained_earnings', 'BS', 'monetary'),
+  ('ppe_net', 'BS', 'monetary'),
+  ('operating_cash_flow', 'CF', 'monetary'),
+  ('financing_cash_flow', 'CF', 'monetary'),
+  ('investing_cash_flow', 'CF', 'monetary'),
+  ('capex', 'CF', 'monetary'),
+  ('sbc_expense', 'CF', 'monetary'),
+  ('depreciation_amort', 'CF', 'monetary'),
+  ('eps_basic', 'IS', 'perShare'),
+  ('eps_diluted', 'IS', 'perShare'),
+  ('shares_outstanding', 'BS', 'shares'),
+  ('shares_diluted_wavg', 'IS', 'shares'),
+  ('shares_basic_wavg', 'IS', 'shares')
+])

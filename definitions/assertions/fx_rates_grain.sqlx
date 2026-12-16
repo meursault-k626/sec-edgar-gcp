@@ -1,0 +1,10 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts fx_rates has a unique (uom, ddate, qtrs) grain so Silver joins cannot fan out."
+}
+
+SELECT uom, ddate, qtrs, COUNT(*) AS n
+FROM ${ref("sec_bronze", "fx_rates")}
+GROUP BY uom, ddate, qtrs
+HAVING COUNT(*) > 1

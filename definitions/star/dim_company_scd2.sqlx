@@ -1,0 +1,17 @@
+config {
+  type: "table",
+  schema: "sec_star",
+  description: "SCD Type 2 company dimension with deterministic surrogate keys.",
+  bigquery: {
+    clusterBy: ["cik", "is_current"]
+  },
+  assertions: {
+    uniqueKey: ["company_sk"]
+  }
+}
+
+SELECT
+  ROW_NUMBER() OVER (ORDER BY cik, valid_from) AS company_sk,
+  cik, valid_from, valid_to, is_current,
+  company_name, sic, sector, industry, country_hq, state_hq, afs
+FROM ${ref("sec_star", "company_versions")}

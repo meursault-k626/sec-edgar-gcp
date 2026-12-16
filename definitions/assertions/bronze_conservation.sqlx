@@ -1,0 +1,14 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Conservation identity: bronze.num + quarantine.num_rejected must equal staging.num_stg."
+}
+
+SELECT kept, rejected, staged
+FROM (
+  SELECT
+    (SELECT COUNT(*) FROM ${ref("sec_bronze", "num")})              AS kept,
+    (SELECT COUNT(*) FROM ${ref("sec_quarantine", "num_rejected")}) AS rejected,
+    (SELECT COUNT(*) FROM ${ref("sec_staging", "num_stg")})         AS staged
+)
+WHERE kept + rejected != staged

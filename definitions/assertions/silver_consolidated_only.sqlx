@@ -1,0 +1,26 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts every Silver fact traces to a consolidated (segments IS NULL AND coreg IS NULL) Bronze row."
+}
+
+WITH consolidated_bronze AS (
+  SELECT DISTINCT adsh, tag, version, ddate, qtrs
+  FROM ${ref("sec_bronze", "num")}
+  WHERE is_consolidated
+),
+silver_all AS (
+  SELECT 'financial_facts' AS stream, adsh, tag, version, ddate, qtrs
+  FROM ${ref("sec_silver", "financial_facts")}
+  UNION ALL
+  SELECT 'per_share_facts' AS stream, adsh, tag, version, ddate, qtrs
+  FROM ${ref("sec_silver", "per_share_facts")}
+  UNION ALL
+  SELECT 'share_counts' AS stream, adsh, tag, version, ddate, qtrs
+  FROM ${ref("sec_silver", "share_counts")}
+)
+SELECT s.stream, s.adsh, s.tag, s.version, s.ddate, s.qtrs
+FROM silver_all s
+LEFT JOIN consolidated_bronze b
+  USING (adsh, tag, version, ddate, qtrs)
+WHERE b.adsh IS NULL

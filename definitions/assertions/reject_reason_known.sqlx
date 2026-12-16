@@ -1,0 +1,6 @@
+-- definitions/assertions/reject_reason_known.sqlx
+config { type: "assertion", schema: "sec_quarantine" }
+SELECT reject_reason, COUNT(*) AS n
+FROM ${ref("sec_quarantine", "num_rejected")}
+WHERE reject_reason NOT IN ('BAD_QTRS_CAST','QTRS_OUT_OF_RANGE','BAD_VALUE_CAST','BAD_DDATE')
+GROUP BY reject_reason

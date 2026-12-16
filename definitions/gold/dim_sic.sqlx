@@ -1,0 +1,16 @@
+config {
+  type: "table",
+  schema: "sec_gold",
+  description: "Authoritative SEC SIC hierarchy mapping each SIC code to Office (sector) and Title (industry).",
+  assertions: {
+    uniqueKey: ["sic"]
+  }
+}
+
+SELECT
+  SAFE_CAST(sic AS INT64) AS sic,
+  -- Collapse internal whitespace/newlines from scraped SEC HTML cells.
+  REGEXP_REPLACE(TRIM(office), r'\s+', ' ') AS sector,
+  REGEXP_REPLACE(TRIM(title),  r'\s+', ' ') AS industry
+FROM ${ref("sec_staging", "sic_codes_stg")}
+WHERE SAFE_CAST(sic AS INT64) IS NOT NULL

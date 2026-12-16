@@ -1,0 +1,29 @@
+config {
+  type: "table",
+  schema: "sec_star",
+  description: "Balance sheet point-in-time instant fact table (one row per company_sk, date_sk).",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["company_sk", "date_sk"]
+  },
+  assertions: {
+    uniqueKey: ["company_sk", "date_sk"]
+  }
+}
+
+SELECT
+  c.company_sk,
+  d.date_sk,
+  g.ddate_parsed,
+  g.assets, g.liabilities, g.liabilities_source, g.equity, g.cash,
+  g.current_assets, g.current_liabilities, g.retained_earnings, g.ppe_net,
+  g.shares_outstanding,
+  g.working_capital, g.current_ratio
+FROM ${ref("sec_gold", "fact_financials")} g
+JOIN ${ref("sec_star", "dim_company_scd2")} c
+  ON  g.cik = c.cik
+  AND g.ddate_parsed >= c.valid_from
+  AND g.ddate_parsed <  COALESCE(c.valid_to, DATE '9999-12-31')
+JOIN ${ref("sec_star", "dim_date")} d
+  ON g.ddate_parsed = d.full_date
+WHERE g.assets IS NOT NULL OR g.equity IS NOT NULL

@@ -1,0 +1,26 @@
+config {
+  type: "table",
+  schema: "sec_star",
+  description: "Generated calendar date dimension (1990-01-01..2035-12-31, 16,802 rows).",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(full_date, YEAR)",
+    clusterBy: ["full_date"]
+  },
+  assertions: {
+    uniqueKey: ["date_sk"]
+  }
+}
+
+SELECT
+  CAST(FORMAT_DATE('%Y%m%d', d) AS INT64) AS date_sk,   -- smart key: readable, sortable
+  d                                        AS full_date,
+  EXTRACT(YEAR    FROM d)                  AS year,
+  EXTRACT(QUARTER FROM d)                  AS quarter,
+  EXTRACT(MONTH   FROM d)                  AS month,
+  FORMAT_DATE('%B', d)                     AS month_name,
+  FORMAT_DATE('%Y-Q%Q', d)                 AS year_quarter,
+  EXTRACT(DAYOFWEEK FROM d) IN (1, 7)      AS is_weekend,
+  d = LAST_DAY(d)                          AS is_month_end,
+  d = LAST_DAY(d, QUARTER)                 AS is_quarter_end,
+  d = LAST_DAY(d, YEAR)                    AS is_year_end
+FROM UNNEST(GENERATE_DATE_ARRAY(DATE '1990-01-01', DATE '2035-12-31')) AS d

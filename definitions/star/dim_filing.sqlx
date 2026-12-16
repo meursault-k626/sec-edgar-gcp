@@ -1,0 +1,13 @@
+config {
+  type: "table",
+  schema: "sec_star",
+  description: "Filing dimension: one row per SEC submission (adsh) with deterministic filing_sk.",
+  assertions: {
+    uniqueKey: ["filing_sk"]
+  }
+}
+
+SELECT
+  ROW_NUMBER() OVER (ORDER BY adsh) AS filing_sk,
+  adsh, cik, form, form_base, filed_date, fiscal_year, fiscal_period, period_end
+FROM ${ref("sec_silver", "filings_clean")}

@@ -1,0 +1,12 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts Gold fact_financials has unique (cik, ddate_parsed) annual grain."
+}
+
+-- A qtrs IN (0, 4) filter leaks 10-Q TTM and balance-sheet rows (~79k vs 32,227).
+-- Duplicate (cik, ddate_parsed) pairs expose a broken form_base filter immediately.
+SELECT cik, ddate_parsed, COUNT(*) AS n
+FROM ${ref("sec_gold", "fact_financials")}
+GROUP BY cik, ddate_parsed
+HAVING COUNT(*) > 1

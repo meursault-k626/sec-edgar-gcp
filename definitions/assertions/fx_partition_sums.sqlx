@@ -1,0 +1,16 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts value_source's four categories partition sec_silver.financial_facts completely."
+}
+
+SELECT * FROM (
+  SELECT
+    COUNTIF(value_source = 'AS_FILED')       AS as_filed,
+    COUNTIF(value_source = 'FX_DERIVED')     AS fx_derived,
+    COUNTIF(value_source = 'NO_FX_SERIES')   AS no_series,
+    COUNTIF(value_source = 'NOT_A_CURRENCY') AS not_currency,
+    COUNT(*)                                 AS total
+  FROM ${ref("sec_silver", "financial_facts")}
+)
+WHERE as_filed + fx_derived + no_series + not_currency != total

@@ -1,0 +1,30 @@
+config {
+  type: "view",
+  schema: "sec_bronze",
+  description: "Dense daily FX spine (2015-01-01..today) with prior-business-day carry-forward."
+}
+
+WITH spine AS (
+  SELECT currency, fx_source, d
+  FROM (
+    SELECT DISTINCT currency, fx_source
+    FROM ${ref("sec_bronze", "fx_dense_all")}
+  )
+  CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(DATE '2015-01-01', CURRENT_DATE())) AS d
+)
+SELECT
+  s.currency,
+  s.fx_source,
+  s.d AS fx_date,
+  -- LAST_VALUE over a frame ending at the current row = prior-business-day carry-forward.
+  -- Never forward-fill: that would leak rates from after the reporting date.
+  LAST_VALUE(o.rate IGNORE NULLS) OVER (
+    PARTITION BY s.currency, s.fx_source
+    ORDER BY s.d
+    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+  ) AS spot
+FROM spine s
+LEFT JOIN ${ref("sec_bronze", "fx_dense_all")} o
+  ON o.currency = s.currency
+  AND o.fx_source = s.fx_source
+  AND o.fx_date = s.d

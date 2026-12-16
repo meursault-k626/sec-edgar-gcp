@@ -1,0 +1,59 @@
+config {
+  type: "table",
+  schema: "sec_star",
+  description: "Long-grain metric fact table preserving full company restatement history across filings.",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["company_sk", "metric_sk"]
+  },
+  assertions: {
+    uniqueKey: ["metric_fact_sk"]
+  }
+}
+
+-- Deliberately NOT unique on (cik, ddate, metric, qtrs): restatement history is kept
+-- on purpose (up to 16 versions observed). Filtered to is_latest_for_period it is unique.
+WITH long_facts AS (
+  SELECT f.cik, f.ddate_parsed, f.qtrs, f.adsh, f.filed_date, m.metric, f.value,
+         f.value_source, f.fx_rate_quality
+  FROM ${ref("sec_silver", "financial_facts")} f
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+
+  UNION ALL
+
+  SELECT p.cik, p.ddate_parsed, p.qtrs, p.adsh, p.filed_date, m.metric, p.value,
+         'AS_FILED' AS value_source, CAST(NULL AS STRING) AS fx_rate_quality
+  FROM ${ref("sec_silver", "per_share_facts")} p
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+
+  UNION ALL
+
+  SELECT s.cik, s.ddate_parsed, s.qtrs, s.adsh, s.filed_date, m.metric, s.value,
+         'AS_FILED' AS value_source, CAST(NULL AS STRING) AS fx_rate_quality
+  FROM ${ref("sec_silver", "share_counts")} s
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+)
+SELECT
+  ROW_NUMBER() OVER (ORDER BY l.cik, l.ddate_parsed, l.metric, l.qtrs, l.adsh) AS metric_fact_sk,
+  c.company_sk,
+  fl.filing_sk,
+  mt.metric_sk,
+  d.date_sk,
+  l.ddate_parsed,
+  l.qtrs,
+  l.value AS value_usd,
+  l.value_source,
+  l.fx_rate_quality,
+  ROW_NUMBER() OVER (
+    PARTITION BY l.cik, l.ddate_parsed, l.metric, l.qtrs
+    ORDER BY l.filed_date DESC, l.adsh DESC
+  ) = 1 AS is_latest_for_period,
+  COUNT(*) OVER (PARTITION BY l.cik, l.ddate_parsed, l.metric, l.qtrs) AS version_count
+FROM long_facts l
+JOIN ${ref("sec_star", "dim_company_scd2")} c
+  ON  l.cik = c.cik
+  AND l.ddate_parsed >= c.valid_from
+  AND l.ddate_parsed <  COALESCE(c.valid_to, DATE '9999-12-31')
+JOIN ${ref("sec_star", "dim_filing")} fl ON l.adsh         = fl.adsh
+JOIN ${ref("sec_star", "dim_metric")} mt ON l.metric       = mt.metric
+JOIN ${ref("sec_star", "dim_date")}   d  ON l.ddate_parsed = d.full_date

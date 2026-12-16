@@ -1,0 +1,10 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts every CIK in dim_company_scd2 has exactly one is_current = TRUE row."
+}
+
+SELECT cik, COUNTIF(is_current) AS current_rows
+FROM ${ref("sec_star", "dim_company_scd2")}
+GROUP BY cik
+HAVING COUNTIF(is_current) != 1

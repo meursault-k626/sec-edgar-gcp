@@ -1,0 +1,34 @@
+config {
+  type: "view",
+  schema: "sec_star",
+  description: "SCD Type 2 change-detection intermediate: one row per (cik, valid_from) when company attributes change."
+}
+
+WITH daily_latest AS (
+  -- Deduplicate multiple filings on the same filed_date so valid_from is strictly increasing per cik.
+  SELECT
+    cik, filed_date, company_name, sic, sector, industry, country_hq, state_hq, afs
+  FROM ${ref("sec_gold", "dim_company_history")}
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY cik, filed_date
+    ORDER BY adsh DESC
+  ) = 1
+),
+ordered AS (
+  SELECT
+    cik, filed_date, company_name, sic, sector, industry, country_hq, state_hq, afs,
+    -- Serialize the SCD2 attribute tuple to JSON for NULL-safe equality comparison
+    -- (plain STRUCT != STRUCT returns NULL in BigQuery when any field like state_hq is NULL).
+    -- sector and industry are pure functions of sic, so tracking sic covers both.
+    LAG(TO_JSON_STRING(STRUCT(company_name, sic, country_hq, state_hq, afs))) OVER w AS prev_attrs,
+    TO_JSON_STRING(STRUCT(company_name, sic, country_hq, state_hq, afs))             AS curr_attrs
+  FROM daily_latest
+  WINDOW w AS (PARTITION BY cik ORDER BY filed_date)
+)
+SELECT
+  cik, company_name, sic, sector, industry, country_hq, state_hq, afs,
+  filed_date AS valid_from,
+  LEAD(filed_date) OVER (PARTITION BY cik ORDER BY filed_date) AS valid_to,
+  LEAD(filed_date) OVER (PARTITION BY cik ORDER BY filed_date) IS NULL AS is_current
+FROM ordered
+WHERE prev_attrs IS NULL OR prev_attrs != curr_attrs

@@ -47,7 +47,8 @@ module "compute" {
   source          = "./modules/compute"
   project_id      = var.project_id
   region          = var.region
-  raw_bucket_name = module.storage.raw_bucket_name # <- cross-module wiring
+  raw_bucket_name = module.storage.raw_bucket_name
+  sec_user_agent  = var.sec_user_agent
   depends_on      = [google_project_service.apis, module.bigquery]
 }
 

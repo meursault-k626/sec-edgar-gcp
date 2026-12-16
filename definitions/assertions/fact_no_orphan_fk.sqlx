@@ -1,0 +1,59 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts zero orphan foreign keys across all Star fact tables."
+}
+
+SELECT 'fact_financials_annual' AS fact_table, 'company_sk' AS fk_col, f.company_sk AS fk_val
+FROM ${ref("sec_star", "fact_financials_annual")} f
+LEFT JOIN ${ref("sec_star", "dim_company_scd2")} c USING (company_sk)
+WHERE c.company_sk IS NULL
+
+UNION ALL
+
+SELECT 'fact_financials_annual', 'date_sk', f.date_sk
+FROM ${ref("sec_star", "fact_financials_annual")} f
+LEFT JOIN ${ref("sec_star", "dim_date")} d USING (date_sk)
+WHERE d.date_sk IS NULL
+
+UNION ALL
+
+SELECT 'fact_balance_instant', 'company_sk', f.company_sk
+FROM ${ref("sec_star", "fact_balance_instant")} f
+LEFT JOIN ${ref("sec_star", "dim_company_scd2")} c USING (company_sk)
+WHERE c.company_sk IS NULL
+
+UNION ALL
+
+SELECT 'fact_balance_instant', 'date_sk', f.date_sk
+FROM ${ref("sec_star", "fact_balance_instant")} f
+LEFT JOIN ${ref("sec_star", "dim_date")} d USING (date_sk)
+WHERE d.date_sk IS NULL
+
+UNION ALL
+
+SELECT 'fact_metric_long', 'company_sk', f.company_sk
+FROM ${ref("sec_star", "fact_metric_long")} f
+LEFT JOIN ${ref("sec_star", "dim_company_scd2")} c USING (company_sk)
+WHERE c.company_sk IS NULL
+
+UNION ALL
+
+SELECT 'fact_metric_long', 'filing_sk', f.filing_sk
+FROM ${ref("sec_star", "fact_metric_long")} f
+LEFT JOIN ${ref("sec_star", "dim_filing")} fl USING (filing_sk)
+WHERE fl.filing_sk IS NULL
+
+UNION ALL
+
+SELECT 'fact_metric_long', 'metric_sk', f.metric_sk
+FROM ${ref("sec_star", "fact_metric_long")} f
+LEFT JOIN ${ref("sec_star", "dim_metric")} m USING (metric_sk)
+WHERE m.metric_sk IS NULL
+
+UNION ALL
+
+SELECT 'fact_metric_long', 'date_sk', f.date_sk
+FROM ${ref("sec_star", "fact_metric_long")} f
+LEFT JOIN ${ref("sec_star", "dim_date")} d USING (date_sk)
+WHERE d.date_sk IS NULL

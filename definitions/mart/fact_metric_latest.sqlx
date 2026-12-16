@@ -1,0 +1,14 @@
+-- definitions/mart/fact_metric_latest.sqlx
+config { type: "view", schema: "sec_mart", description: "Looker default view: latest reported value per (company, period, metric)" }
+
+SELECT
+  f.metric_fact_sk,
+  f.company_sk,
+  f.filing_sk,
+  f.metric_sk,
+  f.ddate_parsed,
+  f.value_usd,
+  f.value_source,
+  f.version_count
+FROM ${ref("sec_star", "fact_metric_long")} f
+WHERE f.is_latest_for_period = TRUE

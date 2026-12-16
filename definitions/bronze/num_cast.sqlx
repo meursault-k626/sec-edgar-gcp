@@ -1,0 +1,22 @@
+-- definitions/bronze/num_cast.sqlx
+config { type: "view", schema: "sec_staging", description: "Cast-once layer; reject_reason IS NULL means Bronze-eligible" }
+
+SELECT
+  _PARTITIONDATE                          AS filing_quarter_date,  -- DATE from $YYYYMMDD load decorator
+  adsh, tag, version,
+  ddate,                                      -- Stays STRING in Bronze; PARSE_DATE in Silver (§7.1)
+  qtrs, value,                                -- Raw STRINGs preserved for sec_quarantine.num_rejected
+  uom, segments, coreg, footnote,
+  SAFE_CAST(qtrs AS INT64)                AS qtrs_cast,
+  SAFE_CAST(value AS BIGNUMERIC)          AS value_cast,
+  SAFE.PARSE_DATE('%Y%m%d', ddate)        AS ddate_cast,
+  (segments IS NULL AND coreg IS NULL)    AS is_consolidated,
+  -- Ordered CASE: first failing rule wins, so each row gets exactly one reason.
+  CASE
+    WHEN SAFE_CAST(qtrs AS INT64) IS NULL                        THEN 'BAD_QTRS_CAST'
+    WHEN SAFE_CAST(qtrs AS INT64) NOT BETWEEN 0 AND 20           THEN 'QTRS_OUT_OF_RANGE'
+    WHEN SAFE_CAST(value AS BIGNUMERIC) IS NULL                  THEN 'BAD_VALUE_CAST'
+    WHEN SAFE.PARSE_DATE('%Y%m%d', ddate) IS NULL                THEN 'BAD_DDATE'
+    ELSE NULL                                                    -- NULL == keep
+  END AS reject_reason
+FROM ${ref("sec_staging", "num_stg")}

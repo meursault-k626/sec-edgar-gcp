@@ -1,0 +1,21 @@
+config {
+  type: "table",
+  schema: "sec_silver",
+  description: "Consolidated per-share facts kept in filed currency (never FX-converted).",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["cik", "tag"]
+  }
+}
+
+SELECT
+  n.adsh, n.tag, n.version, n.ddate, n.qtrs,
+  PARSE_DATE('%Y%m%d', n.ddate) AS ddate_parsed,
+  n.value,
+  n.uom AS per_share_uom,       -- renamed deliberately: never join to fx_rates
+  f.cik, f.form_base, f.filed_date
+FROM ${ref("sec_bronze", "num")} n
+JOIN ${ref("sec_silver", "filings_clean")} f USING (adsh)
+JOIN ${ref("sec_silver", "tag_dedup")}     t USING (tag, version)
+WHERE n.is_consolidated
+  AND t.datatype = 'perShare'

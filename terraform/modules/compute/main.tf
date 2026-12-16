@@ -75,6 +75,18 @@ resource "google_cloud_run_v2_job" "sec_ingest" {
           value = var.project_id
         }
         env {
+          name  = "GCS_BUCKET"
+          value = var.raw_bucket_name
+        }
+        env {
+          name  = "START_YEAR"
+          value = "2025" # 7-quarter validation baseline (§10); change to "2021" for full backfill
+        }
+        env {
+          name  = "SEC_USER_AGENT"
+          value = var.sec_user_agent
+        }
+        env {
           name = "FRED_API_KEY"
           value_source {
             secret_key_ref {

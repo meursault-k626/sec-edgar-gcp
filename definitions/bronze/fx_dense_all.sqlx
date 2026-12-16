@@ -1,0 +1,15 @@
+config {
+  type: "view",
+  schema: "sec_bronze",
+  description: "Combined daily foreign-per-USD FX series (FRED daily + ECB Frankfurter)."
+}
+
+-- Both Tier A (FRED daily) and Tier D (ECB Frankfurter) are daily, foreign-per-USD
+-- series, so they densify identically in fx_dense.
+SELECT currency, fx_date, rate, fx_source
+FROM ${ref("sec_staging", "fx_daily_stg")}
+
+UNION ALL
+
+SELECT currency, fx_date, rate, fx_source
+FROM ${ref("sec_staging", "fx_ecb_stg")}

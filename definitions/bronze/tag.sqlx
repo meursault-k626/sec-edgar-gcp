@@ -1,0 +1,14 @@
+config {
+  type: "incremental",
+  schema: "sec_bronze",
+  description: "XBRL taxonomy tag definitions staged per filing quarter.",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(filing_quarter_date, MONTH)",
+    clusterBy: ["tag"]
+  }
+}
+
+SELECT
+  _PARTITIONDATE AS filing_quarter_date,
+  tag, version, custom, abstract, datatype, iord, crdr, tlabel, doc
+FROM ${ref("sec_staging", "tag_stg")}

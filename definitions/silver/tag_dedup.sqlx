@@ -1,0 +1,12 @@
+config {
+  type: "view",
+  schema: "sec_silver",
+  description: "Deduplicates (tag, version) across quarterly SEC zips to prevent multi-quarter join fan-out."
+}
+
+SELECT tag, version, datatype, crdr, tlabel, doc
+FROM ${ref("sec_bronze", "tag")}
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY tag, version
+  ORDER BY filing_quarter_date DESC
+) = 1

@@ -1,0 +1,86 @@
+config {
+  type: "table",
+  schema: "sec_bronze",
+  description: "Unified FX lookup table keyed on (uom, ddate, qtrs) across all four tiers (FRED daily, FRED monthly, hard pegs, ECB).",
+  bigquery: {
+    clusterBy: ["uom", "ddate", "qtrs"]
+  }
+}
+
+-- BigQuery requires numeric literals in RANGE BETWEEN bounds, so we compute
+-- the 8 trailing flow averages (q * 91 - 1 days) once per daily row and unnest.
+WITH daily_avgs AS (
+  SELECT
+    currency AS uom,
+    FORMAT_DATE('%Y%m%d', fx_date) AS ddate,
+    fx_source,
+    [
+      STRUCT(1 AS qtrs, AVG(spot) OVER (PARTITION BY currency, fx_source ORDER BY UNIX_DATE(fx_date) RANGE BETWEEN  90 PRECEDING AND CURRENT ROW) AS rate),
+      STRUCT(2 AS qtrs, AVG(spot) OVER (PARTITION BY currency, fx_source ORDER BY UNIX_DATE(fx_date) RANGE BETWEEN 181 PRECEDING AND CURRENT ROW) AS rate),
+      STRUCT(3 AS qtrs, AVG(spot) OVER (PARTITION BY currency, fx_source ORDER BY UNIX_DATE(fx_date) RANGE BETWEEN 272 PRECEDING AND CURRENT ROW) AS rate),
+      STRUCT(4 AS qtrs, AVG(spot) OVER (PARTITION BY currency, fx_source ORDER BY UNIX_DATE(fx_date) RANGE BETWEEN 363 PRECEDING AND CURRENT ROW) AS rate),
+      STRUCT(5 AS qtrs, AVG(spot) OVER (PARTITION BY currency, fx_source ORDER BY UNIX_DATE(fx_date) RANGE BETWEEN 454 PRECEDING AND CURRENT ROW) AS rate),
+      STRUCT(6 AS qtrs, AVG(spot) OVER (PARTITION BY currency, fx_source ORDER BY UNIX_DATE(fx_date) RANGE BETWEEN 545 PRECEDING AND CURRENT ROW) AS rate),
+      STRUCT(7 AS qtrs, AVG(spot) OVER (PARTITION BY currency, fx_source ORDER BY UNIX_DATE(fx_date) RANGE BETWEEN 636 PRECEDING AND CURRENT ROW) AS rate),
+      STRUCT(8 AS qtrs, AVG(spot) OVER (PARTITION BY currency, fx_source ORDER BY UNIX_DATE(fx_date) RANGE BETWEEN 727 PRECEDING AND CURRENT ROW) AS rate)
+    ] AS avg_by_qtr
+  FROM ${ref("sec_bronze", "fx_dense")}
+  WHERE spot IS NOT NULL
+)
+
+-- Tier A (FRED daily) + Tier D (ECB): qtrs = 0 -> period-end SPOT
+SELECT
+  currency AS uom,
+  FORMAT_DATE('%Y%m%d', fx_date) AS ddate,
+  0 AS qtrs,
+  spot AS rate,
+  IF(fx_source = 'ECB', 'ECB_DAILY_SPOT', 'DAILY_SPOT') AS fx_rate_quality,
+  fx_source
+FROM ${ref("sec_bronze", "fx_dense")}
+WHERE spot IS NOT NULL
+
+UNION ALL
+
+-- Tier A (FRED daily) + Tier D (ECB): qtrs 1..8 -> trailing flow AVERAGE
+SELECT
+  a.uom,
+  a.ddate,
+  q.qtrs,
+  q.rate,
+  IF(a.fx_source = 'ECB', 'ECB_DAILY_AVG', 'DAILY_AVG') AS fx_rate_quality,
+  a.fx_source
+FROM daily_avgs a
+CROSS JOIN UNNEST(a.avg_by_qtr) AS q
+
+UNION ALL
+
+-- Tier B (FRED monthly): expand each month to individual days and fan across qtrs 0..8
+SELECT
+  m.currency AS uom,
+  FORMAT_DATE('%Y%m%d', d) AS ddate,
+  q AS qtrs,
+  m.rate,
+  'MONTHLY_AVG' AS fx_rate_quality,
+  'FRED_MONTHLY' AS fx_source
+FROM ${ref("sec_staging", "fx_monthly_stg")} m
+CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(m.month_start, LAST_DAY(m.month_start))) AS d
+CROSS JOIN UNNEST(GENERATE_ARRAY(0, 8)) AS q
+
+UNION ALL
+
+-- Tier C (hard pegs): four central-bank-decreed USD parities over the full spine
+SELECT
+  p.uom,
+  FORMAT_DATE('%Y%m%d', d) AS ddate,
+  q AS qtrs,
+  p.parity AS rate,
+  'PEGGED' AS fx_rate_quality,
+  'HARD_PEG' AS fx_source
+FROM UNNEST([
+  STRUCT('AED' AS uom, 3.6725 AS parity),   -- UAE Central Bank, fixed since Nov 1997
+  STRUCT('SAR', 3.75),                      -- Saudi Central Bank, fixed since Jun 1986
+  STRUCT('QAR', 3.64),                      -- Qatar Central Bank, fixed since Jul 2001
+  STRUCT('PAB', 1.00)                       -- Panama — balboa 1:1 with USD by law
+]) p
+CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(DATE '2015-01-01', CURRENT_DATE())) AS d
+CROSS JOIN UNNEST(GENERATE_ARRAY(0, 8)) AS q

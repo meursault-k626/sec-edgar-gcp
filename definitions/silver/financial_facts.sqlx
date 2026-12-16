@@ -1,0 +1,42 @@
+config {
+  type: "table",
+  schema: "sec_silver",
+  description: "Consolidated monetary facts normalized to USD using the (uom, ddate, qtrs) FX grain.",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["cik", "tag"]
+  }
+}
+
+WITH facts AS (
+  SELECT
+    n.adsh, n.tag, n.version, n.ddate, n.qtrs, n.uom, n.value, n.footnote,
+    PARSE_DATE('%Y%m%d', n.ddate) AS ddate_parsed,
+    f.cik, f.form_base, f.filed_date
+  FROM ${ref("sec_bronze", "num")} n
+  JOIN ${ref("sec_silver", "filings_clean")} f USING (adsh)
+  JOIN ${ref("sec_silver", "tag_dedup")}     t USING (tag, version)
+  WHERE n.is_consolidated                       -- segments IS NULL AND coreg IS NULL
+    AND t.datatype = 'monetary'
+    AND REGEXP_CONTAINS(n.uom, r'^[A-Z]{3}$')   -- 3-letter currency code, not a unit string
+)
+SELECT
+  f.* EXCEPT (value),
+  CASE
+    WHEN f.uom = 'USD'      THEN f.value
+    WHEN r.rate IS NOT NULL THEN SAFE_DIVIDE(f.value, r.rate)
+    ELSE f.value
+  END AS value,
+  f.value AS value_raw,
+  CASE
+    WHEN f.uom = 'USD'                      THEN 'AS_FILED'
+    WHEN r.rate IS NOT NULL                 THEN 'FX_DERIVED'
+    WHEN f.uom IN ('XRP','ETC','XUA','BTC') THEN 'NOT_A_CURRENCY'
+    ELSE 'NO_FX_SERIES'
+  END AS value_source,
+  r.fx_rate_quality
+FROM facts f
+LEFT JOIN ${ref("sec_bronze", "fx_rates")} r
+  ON f.uom = r.uom
+  AND f.ddate = r.ddate
+  AND f.qtrs = r.qtrs

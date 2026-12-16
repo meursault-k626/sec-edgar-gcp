@@ -1,0 +1,14 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts no perShare taxonomy tag ever enters the FX-converted financial_facts stream."
+}
+
+-- Per-share facts carry a bare currency uom ('USD', not 'USD/shares'), so a naive
+-- uom filter would pull them into financial_facts and FX-convert them. This proves
+-- the datatype split holds.
+SELECT f.adsh, f.tag, f.version, f.ddate, f.uom, f.value_source
+FROM ${ref("sec_silver", "financial_facts")} f
+JOIN ${ref("sec_silver", "tag_dedup")} t
+  USING (tag, version)
+WHERE t.datatype = 'perShare'

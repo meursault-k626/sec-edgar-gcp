@@ -1,0 +1,15 @@
+config {
+  type: "incremental",
+  schema: "sec_bronze",
+  description: "All-STRING submission metadata staged per filing quarter.",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(filing_quarter_date, MONTH)",
+    clusterBy: ["cik"]
+  }
+}
+
+SELECT
+  _PARTITIONDATE AS filing_quarter_date,
+  adsh, cik, name, sic, countryba, stprba, afs,
+  form, filed, fy, fp, period, detail, nciks
+FROM ${ref("sec_staging", "sub_stg")}

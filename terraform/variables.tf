@@ -19,3 +19,7 @@ variable "region" {
   type    = string
   default = "us-central1"
 }
+variable "sec_user_agent" {
+  type        = string
+  description = "SEC EDGAR User-Agent header ('AppName email@domain.com')."
+}

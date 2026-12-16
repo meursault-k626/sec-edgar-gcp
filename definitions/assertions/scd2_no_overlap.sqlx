@@ -1,0 +1,13 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts no two SCD2 versions of the same CIK have overlapping [valid_from, valid_to) windows."
+}
+
+SELECT a.cik, a.valid_from AS a_from, b.valid_from AS b_from
+FROM ${ref("sec_star", "dim_company_scd2")} a
+JOIN ${ref("sec_star", "dim_company_scd2")} b
+  ON a.cik = b.cik
+  AND a.company_sk != b.company_sk
+WHERE a.valid_from < COALESCE(b.valid_to, DATE '9999-12-31')
+  AND b.valid_from < COALESCE(a.valid_to, DATE '9999-12-31')

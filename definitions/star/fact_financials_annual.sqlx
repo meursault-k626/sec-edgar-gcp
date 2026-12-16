@@ -1,0 +1,34 @@
+config {
+  type: "table",
+  schema: "sec_star",
+  description: "Annual flow fact table (income statement & cash flow, one row per company_sk, date_sk).",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["company_sk", "date_sk"]
+  },
+  assertions: {
+    uniqueKey: ["company_sk", "date_sk"]
+  }
+}
+
+SELECT
+  c.company_sk,
+  d.date_sk,
+  g.ddate_parsed,
+  g.revenue, g.net_income, g.operating_income, g.pretax_income, g.income_tax_expense,
+  g.sga_expense, g.operating_expenses, g.gross_profit, g.interest_expense,
+  g.operating_cash_flow, g.financing_cash_flow, g.investing_cash_flow,
+  g.capex, g.sbc_expense, g.depreciation_amort,
+  g.eps_basic, g.eps_diluted, g.eps_uom,
+  g.shares_diluted_wavg, g.shares_basic_wavg,
+  g.ebitda, g.net_margin, g.operating_margin, g.gross_margin, g.ebitda_margin,
+  g.effective_tax_rate, g.free_cash_flow, g.yoy_revenue_growth, g.roa, g.roe
+FROM ${ref("sec_gold", "fact_financials")} g
+-- Point-in-time company version valid on the reporting period end date.
+JOIN ${ref("sec_star", "dim_company_scd2")} c
+  ON  g.cik = c.cik
+  AND g.ddate_parsed >= c.valid_from
+  AND g.ddate_parsed <  COALESCE(c.valid_to, DATE '9999-12-31')
+JOIN ${ref("sec_star", "dim_date")} d
+  ON g.ddate_parsed = d.full_date
+WHERE g.revenue IS NOT NULL OR g.net_income IS NOT NULL

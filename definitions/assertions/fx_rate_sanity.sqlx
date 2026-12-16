@@ -1,0 +1,12 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Catches an inverted quote direction (e.g. JPY ~20,000x bug) before it reaches Silver/Gold."
+}
+
+SELECT uom, MIN(rate) AS lo, MAX(rate) AS hi
+FROM ${ref("sec_bronze", "fx_rates")}
+GROUP BY uom
+HAVING MIN(rate) <= 0
+    OR MAX(rate) > 100000
+    OR MAX(rate) / NULLIF(MIN(rate), 0) > 50

@@ -1,0 +1,11 @@
+config {
+  type: "view",
+  schema: "sec_mart",
+  description: "Current company attributes; default dimension view for dashboards."
+}
+
+SELECT
+  company_sk, cik, company_name, sic, sector, industry,
+  country_hq, state_hq, afs, valid_from
+FROM ${ref("sec_star", "dim_company_scd2")}
+WHERE is_current = TRUE

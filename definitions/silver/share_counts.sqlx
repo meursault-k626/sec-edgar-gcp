@@ -1,0 +1,20 @@
+config {
+  type: "table",
+  schema: "sec_silver",
+  description: "Consolidated unitless share count facts.",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["cik", "tag"]
+  }
+}
+
+SELECT
+  n.adsh, n.tag, n.version, n.ddate, n.qtrs,
+  PARSE_DATE('%Y%m%d', n.ddate) AS ddate_parsed,
+  n.value,
+  f.cik, f.form_base, f.filed_date
+FROM ${ref("sec_bronze", "num")} n
+JOIN ${ref("sec_silver", "filings_clean")} f USING (adsh)
+JOIN ${ref("sec_silver", "tag_dedup")}     t USING (tag, version)
+WHERE n.is_consolidated
+  AND t.datatype = 'shares'

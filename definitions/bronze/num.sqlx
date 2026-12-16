@@ -1,0 +1,14 @@
+-- definitions/bronze/num.sqlx
+config {
+  type: "incremental", schema: "sec_bronze",
+  bigquery: { partitionBy: "DATE_TRUNC(filing_quarter_date, MONTH)",
+              clusterBy: ["is_consolidated", "tag", "adsh"] }
+}
+
+SELECT
+  filing_quarter_date, adsh, tag, version, ddate,
+  qtrs_cast  AS qtrs,
+  value_cast AS value,                        -- BIGNUMERIC; verify against 7q baseline (§10)
+  uom, segments, coreg, is_consolidated, footnote
+FROM ${ref("sec_staging", "num_cast")}
+WHERE reject_reason IS NULL

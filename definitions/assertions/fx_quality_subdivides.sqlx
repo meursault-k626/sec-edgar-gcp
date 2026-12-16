@@ -1,0 +1,15 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts the five fx_rate_quality tiers subdivide FX_DERIVED with zero over/undercount."
+}
+
+SELECT * FROM (
+  SELECT
+    (SELECT COUNT(*) FROM ${ref("sec_silver", "financial_facts")}
+      WHERE fx_rate_quality IN ('DAILY_AVG', 'DAILY_SPOT', 'MONTHLY_AVG', 'PEGGED')
+         OR fx_rate_quality LIKE 'ECB_DAILY%') AS quality_rows,
+    (SELECT COUNT(*) FROM ${ref("sec_silver", "financial_facts")}
+      WHERE value_source = 'FX_DERIVED')       AS fx_derived_rows
+)
+WHERE quality_rows != fx_derived_rows

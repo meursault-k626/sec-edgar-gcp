@@ -1,0 +1,124 @@
+config {
+  type: "table",
+  schema: "sec_gold",
+  description: "Annual-grain pivoted financials (one row per cik, ddate_parsed) with 28 measures and 12 ratios.",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["cik"]
+  },
+  assertions: {
+    uniqueKey: ["cik", "ddate_parsed"]
+  }
+}
+
+WITH all_facts AS (
+  -- Union the three Silver streams, tagged by canonical metric.
+  -- Explicit annual form_base filter prevents 10-Q TTM and balance rows from leaking in.
+  SELECT f.cik, f.ddate_parsed, f.qtrs, f.filed_date, f.adsh, m.metric, f.value, NULL AS uom
+  FROM ${ref("sec_silver", "financial_facts")} f
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+  WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+
+  UNION ALL
+
+  SELECT p.cik, p.ddate_parsed, p.qtrs, p.filed_date, p.adsh, m.metric, p.value,
+         p.per_share_uom AS uom
+  FROM ${ref("sec_silver", "per_share_facts")} p
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+  WHERE p.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+
+  UNION ALL
+
+  SELECT s.cik, s.ddate_parsed, s.qtrs, s.filed_date, s.adsh, m.metric, s.value, NULL AS uom
+  FROM ${ref("sec_silver", "share_counts")} s
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+  WHERE s.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+),
+latest AS (
+  -- Total ordering: filed_date ties, so adsh breaks them. ROW_NUMBER, never RANK.
+  SELECT * FROM all_facts
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY cik, ddate_parsed, metric
+    ORDER BY filed_date DESC, adsh DESC
+  ) = 1
+),
+pivoted AS (
+  SELECT
+    cik,
+    ddate_parsed,
+    MAX(IF(metric = 'revenue',             value, NULL)) AS revenue,
+    MAX(IF(metric = 'net_income',          value, NULL)) AS net_income,
+    MAX(IF(metric = 'operating_income',    value, NULL)) AS operating_income,
+    MAX(IF(metric = 'assets',              value, NULL)) AS assets,
+    MAX(IF(metric = 'liabilities',         value, NULL)) AS liabilities_filed,
+    MAX(IF(metric = 'liab_and_equity',     value, NULL)) AS liab_and_equity,
+    MAX(IF(metric = 'equity',              value, NULL)) AS equity,
+    MAX(IF(metric = 'cash',                value, NULL)) AS cash,
+    MAX(IF(metric = 'operating_cash_flow', value, NULL)) AS operating_cash_flow,
+    MAX(IF(metric = 'financing_cash_flow', value, NULL)) AS financing_cash_flow,
+    MAX(IF(metric = 'investing_cash_flow', value, NULL)) AS investing_cash_flow,
+    MAX(IF(metric = 'current_assets',      value, NULL)) AS current_assets,
+    MAX(IF(metric = 'current_liabilities', value, NULL)) AS current_liabilities,
+    MAX(IF(metric = 'retained_earnings',   value, NULL)) AS retained_earnings,
+    MAX(IF(metric = 'sga_expense',         value, NULL)) AS sga_expense,
+    MAX(IF(metric = 'pretax_income',       value, NULL)) AS pretax_income,
+    MAX(IF(metric = 'income_tax_expense',  value, NULL)) AS income_tax_expense,
+    MAX(IF(metric = 'operating_expenses',  value, NULL)) AS operating_expenses,
+    MAX(IF(metric = 'cost_of_revenue',     value, NULL)) AS cost_of_revenue,
+    MAX(IF(metric = 'gross_profit',        value, NULL)) AS gross_profit_filed,
+    MAX(IF(metric = 'capex',               value, NULL)) AS capex,
+    MAX(IF(metric = 'sbc_expense',         value, NULL)) AS sbc_expense,
+    MAX(IF(metric = 'depreciation_amort',  value, NULL)) AS depreciation_amort,
+    MAX(IF(metric = 'interest_expense',    value, NULL)) AS interest_expense,
+    MAX(IF(metric = 'ppe_net',             value, NULL)) AS ppe_net,
+    MAX(IF(metric = 'eps_basic',           value, NULL)) AS eps_basic,
+    MAX(IF(metric = 'eps_diluted',         value, NULL)) AS eps_diluted,
+    MAX(IF(metric IN ('eps_basic', 'eps_diluted'), uom, NULL)) AS eps_uom,
+    MAX(IF(metric = 'shares_outstanding',  value, NULL)) AS shares_outstanding,
+    MAX(IF(metric = 'shares_diluted_wavg', value, NULL)) AS shares_diluted_wavg,
+    MAX(IF(metric = 'shares_basic_wavg',   value, NULL)) AS shares_basic_wavg
+  FROM latest
+  GROUP BY cik, ddate_parsed
+),
+imputed AS (
+  SELECT
+    *,
+    CASE
+      WHEN liabilities_filed IS NOT NULL                     THEN 'AS_FILED'
+      WHEN liab_and_equity IS NOT NULL AND equity IS NOT NULL THEN 'IMPUTED_LSE_MINUS_EQUITY'
+      WHEN assets IS NOT NULL AND equity IS NOT NULL          THEN 'IMPUTED_ASSETS_MINUS_EQUITY'
+    END AS liabilities_source,
+    COALESCE(liabilities_filed, liab_and_equity - equity, assets - equity) AS liabilities,
+    COALESCE(gross_profit_filed, revenue - cost_of_revenue)                AS gross_profit
+  FROM pivoted
+)
+SELECT
+  cik, ddate_parsed,
+  revenue, net_income, operating_income, assets, liabilities, liabilities_source,
+  equity, cash, operating_cash_flow, financing_cash_flow, investing_cash_flow,
+  current_assets, current_liabilities, retained_earnings, sga_expense, pretax_income,
+  income_tax_expense, operating_expenses, gross_profit, capex, sbc_expense,
+  depreciation_amort, interest_expense, ppe_net,
+  eps_basic, eps_diluted, eps_uom,
+  shares_outstanding, shares_diluted_wavg, shares_basic_wavg,
+
+  -- 12 derived ratios (SAFE_DIVIDE + positive-denominator guards where sign matters)
+  operating_income + depreciation_amort                                 AS ebitda,
+  IF(assets  > 0, SAFE_DIVIDE(net_income, assets),  NULL)               AS roa,
+  IF(equity  > 0, SAFE_DIVIDE(net_income, equity),  NULL)               AS roe,
+  current_assets - current_liabilities                                  AS working_capital,
+  IF(current_liabilities > 0,
+     SAFE_DIVIDE(current_assets, current_liabilities), NULL)            AS current_ratio,
+  IF(revenue > 0, SAFE_DIVIDE(net_income, revenue), NULL)               AS net_margin,
+  IF(revenue > 0, SAFE_DIVIDE(operating_income, revenue), NULL)         AS operating_margin,
+  IF(revenue > 0, SAFE_DIVIDE(gross_profit, revenue), NULL)             AS gross_margin,
+  IF(revenue > 0,
+     SAFE_DIVIDE(operating_income + depreciation_amort, revenue), NULL) AS ebitda_margin,
+  IF(pretax_income > 0,
+     SAFE_DIVIDE(income_tax_expense, pretax_income), NULL)              AS effective_tax_rate,
+  IF(operating_cash_flow IS NOT NULL AND capex IS NOT NULL,
+     operating_cash_flow - capex, NULL)                                 AS free_cash_flow,
+  CASE WHEN LAG(revenue) OVER w > 0
+       THEN SAFE_DIVIDE(revenue, LAG(revenue) OVER w) - 1 END           AS yoy_revenue_growth
+FROM imputed
+WINDOW w AS (PARTITION BY cik ORDER BY ddate_parsed)
