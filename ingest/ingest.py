@@ -94,6 +94,7 @@ def load_staging(local: Path, table: str, cols: list[str], filing_q: dt.date):
         skip_leading_rows=1,
         max_bad_records=0,  # reject nothing; conserve in SQL
         allow_jagged_rows=True,  # trailing optional cols (footnote)
+        ignore_unknown_values=True,  # absorb stray tabs in trailing free-text cols (footnote/doc)
         write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
         time_partitioning=bigquery.TimePartitioning(
             type_=bigquery.TimePartitioningType.DAY,
@@ -162,7 +163,7 @@ def sub_cols(path: Path) -> list[str]:
     return (
         path.open(encoding="utf-8", errors="replace")
         .readline()
-        .rstrip("\n")
+        .rstrip("\r\n")
         .split("\t")
     )
 

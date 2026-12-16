@@ -9,4 +9,6 @@ FROM ${ref("sec_bronze", "fx_rates")}
 GROUP BY uom
 HAVING MIN(rate) <= 0
     OR MAX(rate) > 100000
-    OR MAX(rate) / NULLIF(MIN(rate), 0) > 50
+    -- ARS genuinely devalued ~182x across 2015-2026 (8.60 -> 1,564.55); keep strict 50x for all others.
+    OR (uom != 'ARS' AND MAX(rate) / NULLIF(MIN(rate), 0) > 50)
+    OR MAX(rate) / NULLIF(MIN(rate), 0) > 500

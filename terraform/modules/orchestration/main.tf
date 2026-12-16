@@ -77,7 +77,7 @@ resource "google_dataform_repository" "sec_repo" {
   git_remote_settings {
     url                                 = var.github_repo_url # https://github.com/meursault-k626/sec-edgar-gcp.git
     default_branch                      = "main"
-    authentication_token_secret_version = "${var.dataform_git_pat_secret_id}/versions/latest"
+    authentication_token_secret_version = "projects/${var.project_id}/secrets/${var.dataform_git_pat_secret_id}/versions/latest"
   }
 }
 
