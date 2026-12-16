@@ -80,7 +80,7 @@ resource "google_cloud_run_v2_job" "sec_ingest" {
         }
         env {
           name  = "START_YEAR"
-          value = "2025" # 7-quarter validation baseline (§10); change to "2021" for full backfill
+          value = "2021"
         }
         env {
           name  = "SEC_USER_AGENT"
