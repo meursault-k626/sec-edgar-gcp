@@ -1,5 +1,5 @@
 config {
-  type: "incremental",
+  type: "table",
   schema: "sec_bronze",
   description: "All-STRING submission metadata staged per filing quarter.",
   bigquery: {

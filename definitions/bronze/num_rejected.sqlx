@@ -1,5 +1,5 @@
 -- definitions/bronze/num_rejected.sqlx  (built in bronze/, written to sec_quarantine)
-config { type: "incremental", schema: "sec_quarantine",
+config { type: "table", schema: "sec_quarantine",
          bigquery: { partitionBy: "DATE_TRUNC(filing_quarter_date, MONTH)" } }
 
 SELECT
