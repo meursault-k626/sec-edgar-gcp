@@ -1,0 +1,72 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts Enterprise-level dedup integrity: no canonical period duplicates in the Star facts, a closed and single-valued Filer -> Enterprise map, and one mart row per active Enterprise."
+}
+
+-- Any row returned is a violation. Five independent checks are unioned so a single
+-- assertion covers the whole Enterprise dedup contract; `check_name` names the failing rule.
+
+-- (a) Two Filers of one Enterprise must never both report the same annual period.
+SELECT
+  'annual_canonical_dup' AS check_name,
+  CONCAT(CAST(e.canonical_cik AS STRING), '|', CAST(f.ddate_parsed AS STRING)) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_star", "fact_financials_annual")} f
+JOIN ${ref("sec_star", "dim_company_scd2")} e
+  ON f.company_sk = e.company_sk
+GROUP BY 1, 2
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (b) Same contract on the balance-sheet instant grain.
+SELECT
+  'instant_canonical_dup' AS check_name,
+  CONCAT(CAST(e.canonical_cik AS STRING), '|', CAST(f.ddate_parsed AS STRING)) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_star", "fact_balance_instant")} f
+JOIN ${ref("sec_star", "dim_company_scd2")} e
+  ON f.company_sk = e.company_sk
+GROUP BY 1, 2
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (c) Closure: every canonical_cik must itself be a row in the map with role CANONICAL,
+-- otherwise the map points at a Filer it does not describe.
+SELECT
+  'canonical_not_self_mapped' AS check_name,
+  CAST(m.canonical_cik AS STRING) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_silver", "company_entity_map")} m
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM ${ref("sec_silver", "company_entity_map")} s
+  WHERE s.cik         = m.canonical_cik
+    AND s.canonical_cik = m.canonical_cik
+    AND s.entity_role = 'CANONICAL'
+)
+GROUP BY 1, 2
+
+UNION ALL
+
+-- (d) A Filer belongs to exactly one Enterprise (no chains, no ambiguity).
+SELECT
+  'cik_multi_canonical' AS check_name,
+  CAST(cik AS STRING) AS offending_key,
+  COUNT(DISTINCT canonical_cik) AS n
+FROM ${ref("sec_silver", "company_entity_map")}
+GROUP BY 1, 2
+HAVING COUNT(DISTINCT canonical_cik) > 1
+
+UNION ALL
+
+-- (e) The mart dimension carries exactly one current row per active Enterprise.
+SELECT
+  'mart_multi_row_per_enterprise' AS check_name,
+  CAST(canonical_cik AS STRING) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "dim_company_current")}
+GROUP BY 1, 2
+HAVING COUNT(*) > 1

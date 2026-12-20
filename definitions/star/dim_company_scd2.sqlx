@@ -1,7 +1,7 @@
 config {
   type: "table",
   schema: "sec_star",
-  description: "SCD Type 2 company dimension with deterministic surrogate keys.",
+  description: "SCD Type 2 company dimension with deterministic surrogate keys, one row per Filer (cik) version, annotated with its Enterprise's Canonical Filer.",
   bigquery: {
     clusterBy: ["cik", "is_current"]
   },
@@ -10,8 +10,28 @@ config {
   }
 }
 
+-- Every Filer stays intact here: company_sk keeps pointing at the ORIGINAL filing CIK's
+-- version row, so queries by a superseded CIK (e.g. BlackRock 1364742 for FY2021) keep
+-- resolving. canonical_cik / entity_role only ANNOTATE the Filer with its Enterprise;
+-- collapsing happens downstream in the Star facts and sec_mart.dim_company_current.
+--
+-- company_sk is computed over company_versions alone, BEFORE the join, so the
+-- ROW_NUMBER ordering and the row count are provably unchanged by this annotation.
+WITH versions AS (
+  SELECT
+    ROW_NUMBER() OVER (ORDER BY cik, valid_from) AS company_sk,
+    cik, valid_from, valid_to, is_current,
+    company_name, sic, sector, industry, country_hq, state_hq, afs
+  FROM ${ref("sec_star", "company_versions")}
+)
 SELECT
-  ROW_NUMBER() OVER (ORDER BY cik, valid_from) AS company_sk,
-  cik, valid_from, valid_to, is_current,
-  company_name, sic, sector, industry, country_hq, state_hq, afs
-FROM ${ref("sec_star", "company_versions")}
+  v.company_sk,
+  v.cik, v.valid_from, v.valid_to, v.is_current,
+  v.company_name, v.sic, v.sector, v.industry, v.country_hq, v.state_hq, v.afs,
+  -- Unmapped Filers are their own Enterprise, so no role is ever NULL.
+  COALESCE(m.canonical_cik, v.cik)      AS canonical_cik,
+  COALESCE(m.entity_role, 'CANONICAL')  AS entity_role
+FROM versions v
+-- company_entity_map is unique on cik (asserted), so this LEFT JOIN cannot fan out.
+LEFT JOIN ${ref("sec_silver", "company_entity_map")} m
+  ON v.cik = m.cik

@@ -1,7 +1,7 @@
 config {
   type: "table",
   schema: "sec_star",
-  description: "Annual flow fact table (income statement & cash flow, one row per company_sk, date_sk).",
+  description: "Annual flow fact table (income statement & cash flow), one row per Enterprise period: non-canonical Filer rows are suppressed where the Canonical Filer reports the same period.",
   bigquery: {
     partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
     clusterBy: ["company_sk", "date_sk"]
@@ -11,6 +11,51 @@ config {
   }
 }
 
+WITH enterprise AS (
+  -- Resolve each Gold Filer row to its Enterprise. Unmapped CIKs map to themselves.
+  -- valid_through bounds Enterprises that CEASED TO EXIST (absorbed into an unrelated
+  -- registrant) rather than continuing under the Canonical Filer. Past that date the group is
+  -- no longer one economic business, so the row resolves to its own Filer CIK and is never
+  -- suppressed or rolled up under the retired canonical. Joining on the date rather than
+  -- dropping the rows keeps the historical record intact.
+  SELECT
+    g.*,
+    COALESCE(m.canonical_cik, g.cik) AS canonical_cik
+  FROM ${ref("sec_gold", "fact_financials")} g
+  LEFT JOIN ${ref("sec_silver", "company_entity_map")} m
+    ON  g.cik = m.cik
+    AND (m.valid_through IS NULL OR g.ddate_parsed <= m.valid_through)
+  WHERE g.revenue IS NOT NULL OR g.net_income IS NOT NULL
+),
+deduped AS (
+  -- Enterprise overlap suppression. A non-canonical Filer row is dropped ONLY when the
+  -- Canonical Filer reports the SAME ddate_parsed -- that period is a restated comparative
+  -- the successor/parent already owns, and keeping both double-counts the Enterprise.
+  -- A predecessor period with NO canonical counterpart is uniquely historical and SURVIVES
+  -- (e.g. BlackRock FY2021 exists only on the superseded CIK 1364742 and must stay).
+  SELECT e.*
+  FROM enterprise e
+  WHERE e.cik = e.canonical_cik
+     OR NOT EXISTS (
+       SELECT 1
+       FROM enterprise c
+       WHERE c.cik           = e.canonical_cik
+         AND c.ddate_parsed  = e.ddate_parsed
+     )
+),
+stitched AS (
+  -- yoy_revenue_growth is recomputed across the Enterprise timeline, overriding Gold's
+  -- per-cik window: Gold partitions by cik, so the first year on a successor CIK has no
+  -- LAG and returns NULL exactly at the handover. Partitioning by canonical_cik stitches
+  -- the predecessor's final year to the successor's first year. Rows are unique on
+  -- (canonical_cik, ddate_parsed) after suppression, so this window has a total order.
+  SELECT
+    d.*,
+    CASE WHEN LAG(d.revenue) OVER w > 0
+         THEN SAFE_DIVIDE(d.revenue, LAG(d.revenue) OVER w) - 1 END AS enterprise_yoy_revenue_growth
+  FROM deduped d
+  WINDOW w AS (PARTITION BY d.canonical_cik ORDER BY d.ddate_parsed)
+)
 SELECT
   c.company_sk,
   d.date_sk,
@@ -22,8 +67,10 @@ SELECT
   g.eps_basic, g.eps_diluted, g.eps_uom,
   g.shares_diluted_wavg, g.shares_basic_wavg,
   g.ebitda, g.net_margin, g.operating_margin, g.gross_margin, g.ebitda_margin,
-  g.effective_tax_rate, g.free_cash_flow, g.yoy_revenue_growth, g.roa, g.roe
-FROM ${ref("sec_gold", "fact_financials")} g
+  g.effective_tax_rate, g.free_cash_flow,
+  g.enterprise_yoy_revenue_growth AS yoy_revenue_growth,
+  g.roa, g.roe
+FROM stitched g
 -- Point-in-time company version valid on the reporting period end date.
 JOIN ${ref("sec_star", "dim_company_scd2")} c
   ON  g.cik = c.cik
@@ -31,4 +78,3 @@ JOIN ${ref("sec_star", "dim_company_scd2")} c
   AND g.ddate_parsed <  COALESCE(c.valid_to, DATE '9999-12-31')
 JOIN ${ref("sec_star", "dim_date")} d
   ON g.ddate_parsed = d.full_date
-WHERE g.revenue IS NOT NULL OR g.net_income IS NOT NULL
