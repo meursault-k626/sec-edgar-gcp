@@ -1,0 +1,76 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts deterministic total ordering keys and dense 1..n surrogate key bounds across Star dimensions and filings_clean."
+}
+
+-- 1. Natural ordering-key uniqueness on every ROW_NUMBER() dimension and filings_clean.
+SELECT 'dim_company_scd2' AS table_name, 'duplicate_order_key' AS failure_type,
+       FORMAT('%d|%s', cik, CAST(valid_from AS STRING)) AS detail, COUNT(*) AS n
+FROM ${ref("sec_star", "dim_company_scd2")}
+GROUP BY cik, valid_from
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+SELECT 'dim_filing', 'duplicate_order_key', adsh, COUNT(*)
+FROM ${ref("sec_star", "dim_filing")}
+GROUP BY adsh
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+SELECT 'dim_metric', 'duplicate_order_key', metric, COUNT(*)
+FROM ${ref("sec_star", "dim_metric")}
+GROUP BY metric
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+SELECT 'filings_clean', 'duplicate_natural_key', adsh, COUNT(*)
+FROM ${ref("sec_silver", "filings_clean")}
+GROUP BY adsh
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- 2. Dense 1..n surrogate-key bounds on ROW_NUMBER()-keyed Star dimensions.
+SELECT 'dim_company_scd2', 'non_dense_sk',
+       FORMAT('n=%d,distinct=%d,lo=%d,hi=%d', COUNT(*), COUNT(DISTINCT company_sk), MIN(company_sk), MAX(company_sk)),
+       COUNT(*)
+FROM ${ref("sec_star", "dim_company_scd2")}
+HAVING MIN(company_sk) != 1 OR MAX(company_sk) != COUNT(*) OR COUNT(*) != COUNT(DISTINCT company_sk)
+
+UNION ALL
+
+SELECT 'dim_filing', 'non_dense_sk',
+       FORMAT('n=%d,distinct=%d,lo=%d,hi=%d', COUNT(*), COUNT(DISTINCT filing_sk), MIN(filing_sk), MAX(filing_sk)),
+       COUNT(*)
+FROM ${ref("sec_star", "dim_filing")}
+HAVING MIN(filing_sk) != 1 OR MAX(filing_sk) != COUNT(*) OR COUNT(*) != COUNT(DISTINCT filing_sk)
+
+UNION ALL
+
+SELECT 'dim_metric', 'non_dense_sk',
+       FORMAT('n=%d,distinct=%d,lo=%d,hi=%d', COUNT(*), COUNT(DISTINCT metric_sk), MIN(metric_sk), MAX(metric_sk)),
+       COUNT(*)
+FROM ${ref("sec_star", "dim_metric")}
+HAVING MIN(metric_sk) != 1 OR MAX(metric_sk) != COUNT(*) OR COUNT(*) != COUNT(DISTINCT metric_sk)
+
+UNION ALL
+
+SELECT 'fact_metric_long', 'non_dense_sk',
+       FORMAT('n=%d,distinct=%d,lo=%d,hi=%d', COUNT(*), COUNT(DISTINCT metric_fact_sk), MIN(metric_fact_sk), MAX(metric_fact_sk)),
+       COUNT(*)
+FROM ${ref("sec_star", "fact_metric_long")}
+HAVING MIN(metric_fact_sk) != 1 OR MAX(metric_fact_sk) != COUNT(*) OR COUNT(*) != COUNT(DISTINCT metric_fact_sk)
+
+UNION ALL
+
+-- 3. Smart-key invariant on dim_date (YYYYMMDD integer derived from full_date).
+SELECT 'dim_date', 'smart_key_mismatch',
+       FORMAT('%s->%s', CAST(full_date AS STRING), COALESCE(CAST(date_sk AS STRING), 'NULL')),
+       1
+FROM ${ref("sec_star", "dim_date")}
+WHERE date_sk IS NULL OR date_sk != CAST(FORMAT_DATE('%Y%m%d', full_date) AS INT64)
+

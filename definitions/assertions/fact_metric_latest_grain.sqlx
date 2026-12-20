@@ -1,0 +1,49 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts unique latest grain on (company_sk, ddate_parsed, metric_sk, qtrs), unique intra-filing grain on (filing_sk, ddate_parsed, metric_sk, qtrs), and unique tag/priority keys in metric_map."
+}
+
+-- (a) Zero duplicate (company_sk, ddate_parsed, metric_sk, qtrs) when is_latest_for_period = TRUE
+SELECT
+  'fact_metric_long_latest_grain' AS check_name,
+  CONCAT(CAST(company_sk AS STRING), '|', CAST(ddate_parsed AS STRING), '|', CAST(metric_sk AS STRING), '|', CAST(qtrs AS STRING)) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_star", "fact_metric_long")}
+WHERE is_latest_for_period = TRUE
+GROUP BY company_sk, ddate_parsed, metric_sk, qtrs
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (b) Zero duplicate (filing_sk, ddate_parsed, metric_sk, qtrs) in fact_metric_long
+-- Proves intra-filing synonym-tag + dual-currency dedup holds and metric_fact_sk ordering is total.
+SELECT
+  'fact_metric_long_intra_filing_grain' AS check_name,
+  CONCAT(CAST(filing_sk AS STRING), '|', CAST(ddate_parsed AS STRING), '|', CAST(metric_sk AS STRING), '|', CAST(qtrs AS STRING)) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_star", "fact_metric_long")}
+GROUP BY filing_sk, ddate_parsed, metric_sk, qtrs
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (c1) Zero duplicate (metric, tag_priority) in metric_map
+SELECT
+  'metric_map_dup_priority' AS check_name,
+  CONCAT(metric, '|', CAST(tag_priority AS STRING)) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_gold", "metric_map")}
+GROUP BY metric, tag_priority
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (c2) Zero duplicate tag in metric_map
+SELECT
+  'metric_map_dup_tag' AS check_name,
+  tag AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_gold", "metric_map")}
+GROUP BY tag
+HAVING COUNT(*) > 1
