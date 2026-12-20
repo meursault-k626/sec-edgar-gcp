@@ -1,16 +1,24 @@
 config {
   type: "view",
   schema: "sec_bronze",
-  description: "Dense daily FX spine (2015-01-01..today) with prior-business-day carry-forward."
+  description: "Dense daily FX spine (2015-01-01..max ingested FX date) with prior-business-day carry-forward."
 }
 
-WITH spine AS (
+WITH bounds AS (
+  -- Anchor to the latest ingested FX observation instead of CURRENT_DATE() so rebuilds are deterministic.
+  SELECT GREATEST(
+    (SELECT MAX(fx_date) FROM ${ref("sec_bronze", "fx_dense_all")}),
+    (SELECT MAX(LAST_DAY(month_start)) FROM ${ref("sec_staging", "fx_monthly_stg")})
+  ) AS max_fx_date
+),
+spine AS (
   SELECT currency, fx_source, d
   FROM (
     SELECT DISTINCT currency, fx_source
     FROM ${ref("sec_bronze", "fx_dense_all")}
   )
-  CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(DATE '2015-01-01', CURRENT_DATE())) AS d
+  CROSS JOIN bounds b
+  CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(DATE '2015-01-01', b.max_fx_date)) AS d
 )
 SELECT
   s.currency,
