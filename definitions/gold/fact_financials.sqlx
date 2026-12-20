@@ -13,11 +13,23 @@ config {
 
 WITH all_facts AS (
   -- Union the three Silver streams, tagged by canonical metric.
-  -- Explicit annual form_base filter prevents 10-Q TTM and balance rows from leaking in.
+  -- Require BOTH annual form_base (blocks 10-Q TTM/balance rows) AND strict period duration:
+  -- qtrs = 0 for the 10 instant balance-sheet metrics, qtrs = 4 for the 20 annual flow metrics
+  -- (blocks Q4 3-month footnotes, 10-KT transition stubs, and multi-year cumulative totals).
   SELECT f.cik, f.ddate_parsed, f.qtrs, f.filed_date, f.adsh, m.metric, f.value, NULL AS uom
   FROM ${ref("sec_silver", "financial_facts")} f
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
   WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND f.qtrs IN (0, 4)
+    AND f.qtrs = IF(
+      m.metric IN (
+        'assets', 'liabilities', 'liab_and_equity', 'equity', 'cash',
+        'current_assets', 'current_liabilities', 'retained_earnings',
+        'ppe_net', 'shares_outstanding'
+      ),
+      0,
+      4
+    )
 
   UNION ALL
 
@@ -26,6 +38,7 @@ WITH all_facts AS (
   FROM ${ref("sec_silver", "per_share_facts")} p
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
   WHERE p.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND p.qtrs = 4
 
   UNION ALL
 
@@ -33,6 +46,8 @@ WITH all_facts AS (
   FROM ${ref("sec_silver", "share_counts")} s
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
   WHERE s.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND s.qtrs IN (0, 4)
+    AND s.qtrs = IF(m.metric = 'shares_outstanding', 0, 4)
 ),
 latest AS (
   -- Total ordering: filed_date ties, so adsh breaks them. ROW_NUMBER, never RANK.

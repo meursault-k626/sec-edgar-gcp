@@ -1,0 +1,101 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts every non-null direct measure in sec_gold.fact_financials is backed by an annual-form Silver fact with strict duration (qtrs = 0 for instant balance-sheet metrics, qtrs = 4 for annual flow metrics)."
+}
+
+-- gold_annual_grain checks GROUP BY cik, ddate_parsed HAVING COUNT(*) > 1, which is
+-- tautologically 0 after fact_financials pivots by (cik, ddate_parsed) — even if Q4
+-- 3-month footnotes (qtrs = 1) or 10-KT transition stubs (qtrs IN (2, 3)) overwrite
+-- 12-month annual metrics. Unpivot all 27 direct as-filed measures (including liabilities
+-- when liabilities_source = 'AS_FILED') and verify each cell's value has an annual-form
+-- Silver fact with the strict expected qtrs (0 for instant, 4 for flow).
+WITH valid_silver_support AS (
+  SELECT f.cik, f.ddate_parsed, m.metric, CAST(f.value AS FLOAT64) AS value_f64
+  FROM ${ref("sec_silver", "financial_facts")} f
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+  WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND f.qtrs IN (0, 4)
+    AND f.qtrs = IF(
+      m.metric IN (
+        'assets', 'liabilities', 'liab_and_equity', 'equity', 'cash',
+        'current_assets', 'current_liabilities', 'retained_earnings',
+        'ppe_net', 'shares_outstanding'
+      ),
+      0,
+      4
+    )
+
+  UNION ALL
+
+  SELECT p.cik, p.ddate_parsed, m.metric, CAST(p.value AS FLOAT64) AS value_f64
+  FROM ${ref("sec_silver", "per_share_facts")} p
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+  WHERE p.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND p.qtrs = 4
+
+  UNION ALL
+
+  SELECT s.cik, s.ddate_parsed, m.metric, CAST(s.value AS FLOAT64) AS value_f64
+  FROM ${ref("sec_silver", "share_counts")} s
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+  WHERE s.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND s.qtrs IN (0, 4)
+    AND s.qtrs = IF(m.metric = 'shares_outstanding', 0, 4)
+),
+gold_direct_cells AS (
+  SELECT
+    g.cik,
+    g.ddate_parsed,
+    cell.metric,
+    cell.expected_qtrs,
+    CAST(cell.gold_value AS FLOAT64) AS gold_value_f64
+  FROM ${ref("sec_gold", "fact_financials")} g,
+  UNNEST([
+    -- 9 direct Instant (Balance Sheet) measures -> expected qtrs = 0
+    STRUCT('assets' AS metric, 0 AS expected_qtrs, g.assets AS gold_value),
+    ('liabilities',         0, IF(g.liabilities_source = 'AS_FILED', g.liabilities, NULL)),
+    ('equity',              0, g.equity),
+    ('cash',                0, g.cash),
+    ('current_assets',      0, g.current_assets),
+    ('current_liabilities', 0, g.current_liabilities),
+    ('retained_earnings',   0, g.retained_earnings),
+    ('ppe_net',             0, g.ppe_net),
+    ('shares_outstanding',  0, g.shares_outstanding),
+    -- 18 direct Flow (Income Statement & Cash Flow) measures -> expected qtrs = 4
+    ('revenue',             4, g.revenue),
+    ('net_income',          4, g.net_income),
+    ('operating_income',    4, g.operating_income),
+    ('operating_cash_flow', 4, g.operating_cash_flow),
+    ('financing_cash_flow', 4, g.financing_cash_flow),
+    ('investing_cash_flow', 4, g.investing_cash_flow),
+    ('sga_expense',         4, g.sga_expense),
+    ('pretax_income',       4, g.pretax_income),
+    ('income_tax_expense',  4, g.income_tax_expense),
+    ('operating_expenses',  4, g.operating_expenses),
+    ('capex',               4, g.capex),
+    ('sbc_expense',         4, g.sbc_expense),
+    ('depreciation_amort',  4, g.depreciation_amort),
+    ('interest_expense',    4, g.interest_expense),
+    ('eps_basic',           4, g.eps_basic),
+    ('eps_diluted',         4, g.eps_diluted),
+    ('shares_diluted_wavg', 4, g.shares_diluted_wavg),
+    ('shares_basic_wavg',   4, g.shares_basic_wavg)
+  ]) AS cell
+  WHERE cell.gold_value IS NOT NULL
+)
+SELECT
+  g.cik,
+  g.ddate_parsed,
+  g.metric,
+  g.expected_qtrs,
+  g.gold_value_f64 AS unsupported_gold_value
+FROM gold_direct_cells g
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM valid_silver_support s
+  WHERE s.cik = g.cik
+    AND s.ddate_parsed = g.ddate_parsed
+    AND s.metric = g.metric
+    AND ABS(s.value_f64 - g.gold_value_f64) = 0
+)
