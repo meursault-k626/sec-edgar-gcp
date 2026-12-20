@@ -9,7 +9,14 @@ config {
 
 -- BigQuery requires numeric literals in RANGE BETWEEN bounds, so we compute
 -- the 8 trailing flow averages (q * 91 - 1 days) once per daily row and unnest.
-WITH daily_avgs AS (
+WITH bounds AS (
+  -- Anchor to the latest ingested FX observation instead of CURRENT_DATE() so rebuilds are deterministic.
+  SELECT GREATEST(
+    (SELECT MAX(fx_date) FROM ${ref("sec_bronze", "fx_dense_all")}),
+    (SELECT MAX(LAST_DAY(month_start)) FROM ${ref("sec_staging", "fx_monthly_stg")})
+  ) AS max_fx_date
+),
+daily_avgs AS (
   SELECT
     currency AS uom,
     FORMAT_DATE('%Y%m%d', fx_date) AS ddate,
@@ -82,5 +89,6 @@ FROM UNNEST([
   STRUCT('QAR', 3.64),                      -- Qatar Central Bank, fixed since Jul 2001
   STRUCT('PAB', 1.00)                       -- Panama — balboa 1:1 with USD by law
 ]) p
-CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(DATE '2015-01-01', CURRENT_DATE())) AS d
+CROSS JOIN bounds b
+CROSS JOIN UNNEST(GENERATE_DATE_ARRAY(DATE '2015-01-01', b.max_fx_date)) AS d
 CROSS JOIN UNNEST(GENERATE_ARRAY(0, 8)) AS q
