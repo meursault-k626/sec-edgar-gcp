@@ -1,0 +1,40 @@
+config {
+  type: "table",
+  schema: "sec_silver",
+  description: "Curated SEC EDGAR SIC overrides for foreign private issuers (20-F/40-F) omitted by quarterly sub.txt.",
+  assertions: {
+    uniqueKey: ["cik"]
+  }
+}
+
+-- Quarterly SEC sub.txt occasionally omits SIC codes on 20-F and 40-F filings even when
+-- SEC EDGAR submissions metadata (data.sec.gov) publishes an authoritative 4-digit SIC.
+SELECT
+  cik,
+  sic,
+  source,
+  checked_on,
+  notes
+FROM UNNEST([
+  STRUCT(
+    1477081 AS cik,
+    1311 AS sic,
+    'data.sec.gov/submissions/CIK0001477081.json; 2025q1/2026q1 40-F sub.txt' AS source,
+    DATE '2026-12-20' AS checked_on,
+    'KOLIBRI GLOBAL ENERGY INC. (40-F): sub.txt omitted SIC 1311 (Crude Petroleum & Natural Gas) on 2024-05-03 40-F; populated 1311 from 2025-03-26 onward' AS notes
+  ),
+  STRUCT(
+    1993344 AS cik,
+    1040 AS sic,
+    'data.sec.gov/submissions/CIK0001993344.json' AS source,
+    DATE '2026-12-20' AS checked_on,
+    'ALLIED GOLD CORP (40-F): sub.txt omits SIC 1040 (Gold and Silver Ores)' AS notes
+  ),
+  STRUCT(
+    2058897 AS cik,
+    6029 AS sic,
+    'data.sec.gov/submissions/CIK0002058897.json' AS source,
+    DATE '2026-12-20' AS checked_on,
+    'GRUPO CIBEST S.A. (20-F): sub.txt omits SIC 6029 (Commercial Banks, NEC)' AS notes
+  )
+])
