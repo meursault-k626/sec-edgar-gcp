@@ -26,3 +26,15 @@ SELECT
   END AS sector,
   INITCAP(raw_title) AS industry
 FROM cleaned
+
+UNION ALL
+
+-- Sentinel for registrants SEC does not assign an SIC code (e.g. 1940-Act BDCs and credit funds).
+-- Preserves the (sic) -> (sector, industry) pure-function invariant while eliminating NULL sectors.
+SELECT
+  sic,
+  sector,
+  industry
+FROM UNNEST([
+  STRUCT(-1 AS sic, 'Unclassified' AS sector, 'Unassigned SIC' AS industry)
+])

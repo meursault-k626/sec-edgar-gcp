@@ -12,7 +12,9 @@ SELECT
   s.adsh,
   SAFE_CAST(s.cik AS INT64)                      AS cik,
   s.name                                         AS company_name,
-  SAFE_CAST(s.sic AS INT64)                      AS sic,
+  -- Apply curated FPI overrides first, then sub.txt SIC, falling back to -1 sentinel
+  -- for 1940-Act BDCs / closed-end funds where SEC assigns no SIC code.
+  COALESCE(o.sic, SAFE_CAST(s.sic AS INT64), -1) AS sic,
   s.countryba                                    AS country_hq,
   s.stprba                                       AS state_hq,
   s.afs,
@@ -24,6 +26,8 @@ SELECT
   s.fp                                           AS fiscal_period,
   SAFE.PARSE_DATE('%Y%m%d', s.period)            AS period_end
 FROM ${ref("sec_bronze", "sub")} s
+LEFT JOIN ${ref("sec_silver", "sic_overrides")} o
+  ON SAFE_CAST(s.cik AS INT64) = o.cik
 WHERE s.cik IS NOT NULL
   AND SAFE.PARSE_DATE('%Y%m%d', s.filed) IS NOT NULL
   AND REGEXP_REPLACE(UPPER(TRIM(s.form)), r'/A$', '') IN ('10-K', '10-Q', '20-F', '40-F', '10-KT')

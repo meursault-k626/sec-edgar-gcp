@@ -1,0 +1,29 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts (sic) -> (sector, industry) is a total, NULL-free pure function across Gold dim_company and Star dim_company_scd2."
+}
+
+-- Plain COUNT(DISTINCT sector) > 1 ignores NULLs in SQL, falsely passing when a SIC maps
+-- to both a real sector and NULL (or all NULLs), and checking only dim_company misses
+-- historical drift in dim_company_scd2 (where sector/industry are excluded from the SCD2 tuple).
+WITH combined AS (
+  SELECT 'dim_company' AS table_name, sic, sector, industry
+  FROM ${ref("sec_gold", "dim_company")}
+
+  UNION ALL
+
+  SELECT 'dim_company_scd2' AS table_name, sic, sector, industry
+  FROM ${ref("sec_star", "dim_company_scd2")}
+)
+SELECT
+  sic,
+  STRING_AGG(DISTINCT table_name, ',' ORDER BY table_name)   AS tables_present,
+  COUNT(DISTINCT COALESCE(sector, '__NULL__'))               AS distinct_sectors,
+  COUNT(DISTINCT COALESCE(industry, '__NULL__'))             AS distinct_industries,
+  COUNTIF(sic IS NULL OR sector IS NULL OR industry IS NULL) AS null_rows
+FROM combined
+GROUP BY sic
+HAVING COUNT(DISTINCT COALESCE(sector, '__NULL__')) > 1
+    OR COUNT(DISTINCT COALESCE(industry, '__NULL__')) > 1
+    OR COUNTIF(sic IS NULL OR sector IS NULL OR industry IS NULL) > 0
