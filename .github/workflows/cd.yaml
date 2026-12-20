@@ -63,7 +63,7 @@ jobs:
           TF_VAR_billing_account_id: ${{ secrets.GCP_BILLING_ACCOUNT_ID }}
           TF_VAR_github_repo_url: https://github.com/${{ github.repository }}.git
           TF_VAR_sec_user_agent: ${{ secrets.SEC_USER_AGENT }}
-      - run: |
+        run: |
           cd terraform
           terraform init -input=false
           terraform plan -input=false -out=tfplan
