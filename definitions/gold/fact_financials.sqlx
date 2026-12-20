@@ -12,34 +12,49 @@ config {
 }
 
 WITH all_facts AS (
-  -- Union the three Silver streams, tagged by canonical metric.
+  -- Union the three Silver streams, tagged by canonical metric and accounting tag_priority.
   -- Explicit annual form_base filter prevents 10-Q TTM and balance rows from leaking in.
-  SELECT f.cik, f.ddate_parsed, f.qtrs, f.filed_date, f.adsh, m.metric, f.value, NULL AS uom
+  SELECT f.cik, f.ddate_parsed, f.qtrs, f.filed_date, f.adsh, m.metric, m.tag_priority,
+         f.tag, f.version, f.value, f.uom, f.value_source
   FROM ${ref("sec_silver", "financial_facts")} f
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
   WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
 
   UNION ALL
 
-  SELECT p.cik, p.ddate_parsed, p.qtrs, p.filed_date, p.adsh, m.metric, p.value,
-         p.per_share_uom AS uom
+  SELECT p.cik, p.ddate_parsed, p.qtrs, p.filed_date, p.adsh, m.metric, m.tag_priority,
+         p.tag, p.version, p.value, p.per_share_uom AS uom, 'AS_FILED' AS value_source
   FROM ${ref("sec_silver", "per_share_facts")} p
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
   WHERE p.form_base IN ('10-K', '20-F', '40-F', '10-KT')
 
   UNION ALL
 
-  SELECT s.cik, s.ddate_parsed, s.qtrs, s.filed_date, s.adsh, m.metric, s.value, NULL AS uom
+  SELECT s.cik, s.ddate_parsed, s.qtrs, s.filed_date, s.adsh, m.metric, m.tag_priority,
+         s.tag, s.version, s.value, 'shares' AS uom, 'AS_FILED' AS value_source
   FROM ${ref("sec_silver", "share_counts")} s
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
   WHERE s.form_base IN ('10-K', '20-F', '40-F', '10-KT')
 ),
 latest AS (
-  -- Total ordering: filed_date ties, so adsh breaks them. ROW_NUMBER, never RANK.
+  -- Total ordering: latest filing first, then accounting tag_priority, then USD/FX preference,
+  -- then tag/version/uom so intra-filing synonym-tag and dual-currency ties are 100% deterministic.
   SELECT * FROM all_facts
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY cik, ddate_parsed, metric
-    ORDER BY filed_date DESC, adsh DESC
+    ORDER BY
+      filed_date DESC,
+      adsh DESC,
+      tag_priority ASC,
+      CASE
+        WHEN uom = 'USD' THEN 0
+        WHEN value_source = 'AS_FILED' THEN 1
+        WHEN value_source = 'FX_DERIVED' THEN 2
+        ELSE 3
+      END ASC,
+      tag ASC,
+      version DESC,
+      uom ASC
   ) = 1
 ),
 pivoted AS (

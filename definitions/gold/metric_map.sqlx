@@ -1,91 +1,134 @@
 config {
   type: "view",
   schema: "sec_gold",
-  description: "Canonical financial metric name per US-GAAP / IFRS XBRL tag family."
+  description: "Canonical financial metric name and accounting-grounded tag_priority (1 = highest precedence) per US-GAAP / IFRS XBRL tag family."
 }
 
-SELECT metric, tag FROM UNNEST([
-  STRUCT('revenue' AS metric, 'Revenues' AS tag),
-  ('revenue', 'RevenueFromContractWithCustomerExcludingAssessedTax'),
-  ('revenue', 'RevenueFromContractWithCustomerIncludingAssessedTax'),
-  ('revenue', 'Revenue'),
-  ('revenue', 'RevenueFromContractsWithCustomers'),
-  ('revenue', 'SalesRevenueNet'),
-  ('revenue', 'SalesRevenueGoodsNet'),
-  ('net_income', 'NetIncomeLoss'),
-  ('net_income', 'ProfitLoss'),
-  ('net_income', 'NetIncomeLossAvailableToCommonStockholdersBasic'),
-  ('net_income', 'ProfitLossAttributableToOwnersOfParent'),
-  ('operating_income', 'OperatingIncomeLoss'),
-  ('operating_income', 'ProfitLossFromOperatingActivities'),
-  ('assets', 'Assets'),
-  ('liabilities', 'Liabilities'),
+SELECT metric, tag, tag_priority FROM UNNEST([
+  -- Revenue: consolidated total revenue beats ASC 606 / IFRS 15 contract-only subsets
+  -- (e.g., insurers/REITs/banks report non-ASC 606 premiums/leases inside Revenues).
+  STRUCT('revenue' AS metric, 'Revenues' AS tag, 1 AS tag_priority),
+  ('revenue', 'RevenueFromContractWithCustomerExcludingAssessedTax', 2),
+  ('revenue', 'RevenueFromContractWithCustomerIncludingAssessedTax', 3),
+  ('revenue', 'Revenue', 4),
+  ('revenue', 'RevenueFromContractsWithCustomers', 5),
+  ('revenue', 'SalesRevenueNet', 6),
+  ('revenue', 'SalesRevenueGoodsNet', 7),
+
+  -- Net income: parent-attributable (US-GAAP / IFRS) beats consolidated incl. NCI,
+  -- which beats common-stockholder income after preferred dividends.
+  ('net_income', 'NetIncomeLoss', 1),
+  ('net_income', 'ProfitLossAttributableToOwnersOfParent', 2),
+  ('net_income', 'ProfitLoss', 3),
+  ('net_income', 'NetIncomeLossAvailableToCommonStockholdersBasic', 4),
+
+  ('operating_income', 'OperatingIncomeLoss', 1),
+  ('operating_income', 'ProfitLossFromOperatingActivities', 2),
+
+  ('assets', 'Assets', 1),
+  ('liabilities', 'Liabilities', 1),
+
   -- liab_and_equity is carried ONLY to impute liabilities, then dropped.
   -- EquityAndLiabilities is the IFRS combined subtotal, NOT total liabilities.
-  ('liab_and_equity', 'LiabilitiesAndStockholdersEquity'),
-  ('liab_and_equity', 'EquityAndLiabilities'),
-  ('equity', 'StockholdersEquity'),
-  ('equity', 'Equity'),
-  ('equity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest'),
-  ('equity', 'EquityAttributableToOwnersOfParent'),
-  ('cash', 'CashAndCashEquivalentsAtCarryingValue'),
-  ('cash', 'CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents'),
-  ('cash', 'CashAndCashEquivalents'),
-  ('operating_cash_flow', 'NetCashProvidedByUsedInOperatingActivities'),
-  ('operating_cash_flow', 'CashFlowsFromUsedInOperatingActivities'),
-  ('financing_cash_flow', 'NetCashProvidedByUsedInFinancingActivities'),
-  ('financing_cash_flow', 'CashFlowsFromUsedInFinancingActivities'),
-  ('investing_cash_flow', 'NetCashProvidedByUsedInInvestingActivities'),
-  ('investing_cash_flow', 'CashFlowsFromUsedInInvestingActivities'),
-  ('current_assets', 'AssetsCurrent'),
-  ('current_assets', 'CurrentAssets'),
-  ('current_liabilities', 'LiabilitiesCurrent'),
-  ('current_liabilities', 'CurrentLiabilities'),
-  ('retained_earnings', 'RetainedEarningsAccumulatedDeficit'),
-  ('retained_earnings', 'RetainedEarnings'),
-  ('sga_expense', 'SellingGeneralAndAdministrativeExpense'),
-  ('sga_expense', 'GeneralAndAdministrativeExpense'),
-  ('pretax_income', 'IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest'),
-  ('pretax_income', 'ProfitLossBeforeTax'),
-  ('pretax_income', 'IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments'),
-  ('income_tax_expense', 'IncomeTaxExpenseBenefit'),
-  ('income_tax_expense', 'IncomeTaxExpenseContinuingOperations'),
-  ('operating_expenses', 'OperatingExpenses'),
-  ('operating_expenses', 'CostsAndExpenses'),
-  ('operating_expenses', 'OperatingExpense'),
+  ('liab_and_equity', 'LiabilitiesAndStockholdersEquity', 1),
+  ('liab_and_equity', 'EquityAndLiabilities', 2),
+
+  -- Equity: parent-attributable equity matches parent-attributable net_income for ROE;
+  -- consolidated equity incl. NCI is fallback when parent-only is absent.
+  ('equity', 'StockholdersEquity', 1),
+  ('equity', 'EquityAttributableToOwnersOfParent', 2),
+  ('equity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest', 3),
+  ('equity', 'Equity', 4),
+
+  -- Cash: Balance Sheet unrestricted cash beats ASC 230 Cash Flow total incl. restricted cash.
+  ('cash', 'CashAndCashEquivalentsAtCarryingValue', 1),
+  ('cash', 'CashAndCashEquivalents', 2),
+  ('cash', 'CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents', 3),
+
+  ('operating_cash_flow', 'NetCashProvidedByUsedInOperatingActivities', 1),
+  ('operating_cash_flow', 'CashFlowsFromUsedInOperatingActivities', 2),
+
+  ('financing_cash_flow', 'NetCashProvidedByUsedInFinancingActivities', 1),
+  ('financing_cash_flow', 'CashFlowsFromUsedInFinancingActivities', 2),
+
+  ('investing_cash_flow', 'NetCashProvidedByUsedInInvestingActivities', 1),
+  ('investing_cash_flow', 'CashFlowsFromUsedInInvestingActivities', 2),
+
+  ('current_assets', 'AssetsCurrent', 1),
+  ('current_assets', 'CurrentAssets', 2),
+
+  ('current_liabilities', 'LiabilitiesCurrent', 1),
+  ('current_liabilities', 'CurrentLiabilities', 2),
+
+  ('retained_earnings', 'RetainedEarningsAccumulatedDeficit', 1),
+  ('retained_earnings', 'RetainedEarnings', 2),
+
+  -- SG&A: full SG&A beats G&A-only subset.
+  ('sga_expense', 'SellingGeneralAndAdministrativeExpense', 1),
+  ('sga_expense', 'GeneralAndAdministrativeExpense', 2),
+
+  -- Pretax income: statutory continuing-operations pretax income (incl. equity-method) beats before-equity-method.
+  ('pretax_income', 'IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest', 1),
+  ('pretax_income', 'ProfitLossBeforeTax', 2),
+  ('pretax_income', 'IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments', 3),
+
+  ('income_tax_expense', 'IncomeTaxExpenseBenefit', 1),
+  ('income_tax_expense', 'IncomeTaxExpenseContinuingOperations', 2),
+
+  -- Operating expenses: OpEx excl. COGS beats CostsAndExpenses (which bundles COGS + OpEx).
+  ('operating_expenses', 'OperatingExpenses', 1),
+  ('operating_expenses', 'OperatingExpense', 2),
+  ('operating_expenses', 'CostsAndExpenses', 3),
+
   -- cost_of_revenue is carried ONLY to derive gross_profit and ebitda.
-  ('cost_of_revenue', 'CostOfGoodsAndServicesSold'),
-  ('cost_of_revenue', 'CostOfRevenue'),
-  ('cost_of_revenue', 'CostOfSales'),
-  ('cost_of_revenue', 'CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization'),
-  ('gross_profit', 'GrossProfit'),
-  ('capex', 'PaymentsToAcquirePropertyPlantAndEquipment'),
-  ('capex', 'PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities'),
-  ('capex', 'PaymentsToAcquireProductiveAssets'),
-  ('sbc_expense', 'ShareBasedCompensation'),
-  ('sbc_expense', 'AdjustmentsForSharebasedPayments'),
-  ('sbc_expense', 'IncreaseDecreaseThroughSharebasedPaymentTransactions'),
-  ('depreciation_amort', 'DepreciationDepletionAndAmortization'),
-  ('depreciation_amort', 'DepreciationAndAmortization'),
-  ('depreciation_amort', 'Depreciation'),
-  ('depreciation_amort', 'DepreciationNonproduction'),
-  ('depreciation_amort', 'DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss'),
-  ('depreciation_amort', 'AdjustmentsForDepreciationAndAmortisationExpense'),
-  ('depreciation_amort', 'DepreciationAndAmortisationExpense'),
-  ('depreciation_amort', 'AdjustmentsForDepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss'),
-  ('interest_expense', 'InterestExpenseNonoperating'),
-  ('interest_expense', 'InterestExpense'),
-  ('interest_expense', 'InterestExpenseDebt'),
-  ('interest_expense', 'FinanceCosts'),
-  ('ppe_net', 'PropertyPlantAndEquipmentNet'),
-  ('ppe_net', 'PropertyPlantAndEquipment'),
-  ('eps_basic', 'EarningsPerShareBasic'),
-  ('eps_basic', 'BasicEarningsLossPerShare'),
-  ('eps_diluted', 'EarningsPerShareDiluted'),
-  ('eps_diluted', 'DilutedEarningsLossPerShare'),
-  ('shares_outstanding', 'CommonStockSharesOutstanding'),
-  ('shares_outstanding', 'NumberOfSharesOutstanding'),
-  ('shares_outstanding', 'CommonStockSharesIssued'),
-  ('shares_diluted_wavg', 'WeightedAverageNumberOfDilutedSharesOutstanding'),
-  ('shares_basic_wavg', 'WeightedAverageNumberOfSharesOutstandingBasic')
+  -- Total CostOfRevenue beats COGS subset, which beats CostOfSales (IFRS), which beats excl-D&A subset.
+  ('cost_of_revenue', 'CostOfRevenue', 1),
+  ('cost_of_revenue', 'CostOfGoodsAndServicesSold', 2),
+  ('cost_of_revenue', 'CostOfSales', 3),
+  ('cost_of_revenue', 'CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization', 4),
+
+  ('gross_profit', 'GrossProfit', 1),
+
+  -- CapEx: canonical PP&E purchases beat broader productive-assets fallback.
+  ('capex', 'PaymentsToAcquirePropertyPlantAndEquipment', 1),
+  ('capex', 'PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities', 2),
+  ('capex', 'PaymentsToAcquireProductiveAssets', 3),
+
+  -- SBC: cash-flow / income-statement SBC expense beats equity-statement movement.
+  ('sbc_expense', 'ShareBasedCompensation', 1),
+  ('sbc_expense', 'AdjustmentsForSharebasedPayments', 2),
+  ('sbc_expense', 'IncreaseDecreaseThroughSharebasedPaymentTransactions', 3),
+
+  -- D&A: full DD&A > D&A > IFRS CF D&A > IFRS IS D&A > Depreciation-only > Nonproduction > incl.-impairment.
+  ('depreciation_amort', 'DepreciationDepletionAndAmortization', 1),
+  ('depreciation_amort', 'DepreciationAndAmortization', 2),
+  ('depreciation_amort', 'AdjustmentsForDepreciationAndAmortisationExpense', 3),
+  ('depreciation_amort', 'DepreciationAndAmortisationExpense', 4),
+  ('depreciation_amort', 'Depreciation', 5),
+  ('depreciation_amort', 'DepreciationNonproduction', 6),
+  ('depreciation_amort', 'DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss', 7),
+  ('depreciation_amort', 'AdjustmentsForDepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss', 8),
+
+  -- Interest expense: total InterestExpense beats nonoperating subset, which beats debt-only subset, then IFRS FinanceCosts.
+  ('interest_expense', 'InterestExpense', 1),
+  ('interest_expense', 'InterestExpenseNonoperating', 2),
+  ('interest_expense', 'InterestExpenseDebt', 3),
+  ('interest_expense', 'FinanceCosts', 4),
+
+  ('ppe_net', 'PropertyPlantAndEquipmentNet', 1),
+  ('ppe_net', 'PropertyPlantAndEquipment', 2),
+
+  ('eps_basic', 'EarningsPerShareBasic', 1),
+  ('eps_basic', 'BasicEarningsLossPerShare', 2),
+
+  ('eps_diluted', 'EarningsPerShareDiluted', 1),
+  ('eps_diluted', 'DilutedEarningsLossPerShare', 2),
+
+  -- Shares outstanding: net outstanding shares MUST beat issued shares (which include treasury stock).
+  ('shares_outstanding', 'CommonStockSharesOutstanding', 1),
+  ('shares_outstanding', 'NumberOfSharesOutstanding', 2),
+  ('shares_outstanding', 'CommonStockSharesIssued', 3),
+
+  ('shares_diluted_wavg', 'WeightedAverageNumberOfDilutedSharesOutstanding', 1),
+  ('shares_basic_wavg', 'WeightedAverageNumberOfSharesOutstandingBasic', 1)
 ])

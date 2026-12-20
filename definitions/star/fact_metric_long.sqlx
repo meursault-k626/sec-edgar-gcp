@@ -1,7 +1,7 @@
 config {
   type: "table",
   schema: "sec_star",
-  description: "Long-grain metric fact table preserving full company restatement history across filings.",
+  description: "Long-grain metric fact table preserving cross-filing restatement history with deterministic intra-filing tag-priority deduplication.",
   bigquery: {
     partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
     clusterBy: ["company_sk", "metric_sk"]
@@ -11,27 +11,52 @@ config {
   }
 }
 
--- Deliberately NOT unique on (cik, ddate, metric, qtrs): restatement history is kept
--- on purpose (up to 16 versions observed). Filtered to is_latest_for_period it is unique.
+-- Deliberately NOT unique on (cik, ddate_parsed, metric, qtrs): cross-filing restatement
+-- and comparative history is kept on purpose. Within each single filing (adsh), synonym
+-- tags and dual-currency duplicates are deduplicated deterministically via tag_priority
+-- so (cik, ddate_parsed, metric, qtrs, adsh) is strictly unique, metric_fact_sk and
+-- is_latest_for_period are 100% deterministic, and version_count counts distinct filings.
 WITH long_facts AS (
-  SELECT f.cik, f.ddate_parsed, f.qtrs, f.adsh, f.filed_date, m.metric, f.value,
-         f.value_source, f.fx_rate_quality
+  SELECT f.cik, f.ddate_parsed, f.qtrs, f.adsh, f.filed_date, m.metric,
+         f.tag AS source_tag, f.version, f.uom, m.tag_priority,
+         f.value, f.value_source, f.fx_rate_quality
   FROM ${ref("sec_silver", "financial_facts")} f
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
 
   UNION ALL
 
-  SELECT p.cik, p.ddate_parsed, p.qtrs, p.adsh, p.filed_date, m.metric, p.value,
-         'AS_FILED' AS value_source, CAST(NULL AS STRING) AS fx_rate_quality
+  SELECT p.cik, p.ddate_parsed, p.qtrs, p.adsh, p.filed_date, m.metric,
+         p.tag AS source_tag, p.version, p.per_share_uom AS uom, m.tag_priority,
+         p.value, 'AS_FILED' AS value_source, CAST(NULL AS STRING) AS fx_rate_quality
   FROM ${ref("sec_silver", "per_share_facts")} p
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
 
   UNION ALL
 
-  SELECT s.cik, s.ddate_parsed, s.qtrs, s.adsh, s.filed_date, m.metric, s.value,
-         'AS_FILED' AS value_source, CAST(NULL AS STRING) AS fx_rate_quality
+  SELECT s.cik, s.ddate_parsed, s.qtrs, s.adsh, s.filed_date, m.metric,
+         s.tag AS source_tag, s.version, 'shares' AS uom, m.tag_priority,
+         s.value, 'AS_FILED' AS value_source, CAST(NULL AS STRING) AS fx_rate_quality
   FROM ${ref("sec_silver", "share_counts")} s
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+),
+deduped_per_filing AS (
+  -- Break intra-filing synonym-tag ties by accounting tag_priority, then prefer USD / FX-converted
+  -- over unconverted local currencies (e.g., dual-currency 20-F filings), then latest taxonomy version & uom.
+  SELECT *
+  FROM long_facts
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY adsh, ddate_parsed, metric, qtrs
+    ORDER BY
+      tag_priority ASC,
+      CASE
+        WHEN uom = 'USD' THEN 0
+        WHEN value_source = 'AS_FILED' THEN 1
+        WHEN value_source = 'FX_DERIVED' THEN 2
+        ELSE 3
+      END ASC,
+      version DESC,
+      uom ASC
+  ) = 1
 )
 SELECT
   ROW_NUMBER() OVER (ORDER BY l.cik, l.ddate_parsed, l.metric, l.qtrs, l.adsh) AS metric_fact_sk,
@@ -41,6 +66,7 @@ SELECT
   d.date_sk,
   l.ddate_parsed,
   l.qtrs,
+  l.source_tag,
   l.value AS value_usd,
   l.value_source,
   l.fx_rate_quality,
@@ -49,7 +75,7 @@ SELECT
     ORDER BY l.filed_date DESC, l.adsh DESC
   ) = 1 AS is_latest_for_period,
   COUNT(*) OVER (PARTITION BY l.cik, l.ddate_parsed, l.metric, l.qtrs) AS version_count
-FROM long_facts l
+FROM deduped_per_filing l
 JOIN ${ref("sec_star", "dim_company_scd2")} c
   ON  l.cik = c.cik
   AND l.ddate_parsed >= c.valid_from
