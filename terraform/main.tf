@@ -12,6 +12,9 @@ locals {
     "cloudscheduler.googleapis.com",
     "dataform.googleapis.com",
     "billingbudgets.googleapis.com",
+    "iam.googleapis.com",
+    "iamcredentials.googleapis.com",
+    "sts.googleapis.com",
   ]
 }
 
@@ -66,5 +69,14 @@ module "budgets" {
   source             = "./modules/budgets"
   billing_account_id = var.billing_account_id
   project_number     = var.project_number
+  depends_on         = [google_project_service.apis]
+}
+
+
+module "cicd" {
+  source             = "./modules/cicd"
+  project_id         = var.project_id
+  billing_account_id = var.billing_account_id
+  github_repo        = trimsuffix(trimprefix(var.github_repo_url, "https://github.com/"), ".git")
   depends_on         = [google_project_service.apis]
 }
