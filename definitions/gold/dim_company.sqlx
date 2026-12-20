@@ -13,12 +13,16 @@ SELECT
   f.sic,
   s.sector,                              -- SEC Office grouping (14 buckets)
   s.industry,                            -- SEC SIC title (444 values)
+  -- What the registrant actually is, where SEC assigns no SIC (sic = -1 'Unclassified').
+  -- Observed from 1940-Act filings, not inferred from the name. NULL for SIC-bearing filers.
+  r.registrant_class,
   f.country_hq,
   f.state_hq,
   f.afs,
   f.filed_date AS last_filed_date
 FROM ${ref("sec_silver", "filings_clean")} f
 LEFT JOIN ${ref("sec_gold", "dim_sic")} s USING (sic)
+LEFT JOIN ${ref("sec_silver", "registrant_class")} r ON f.cik = r.cik
 QUALIFY ROW_NUMBER() OVER (
   PARTITION BY f.cik
   ORDER BY f.filed_date DESC, f.adsh DESC

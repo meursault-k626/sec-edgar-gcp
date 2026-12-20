@@ -1,0 +1,45 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts every 'Unclassified' company carries a registrant_class, and that the class vocabulary and grain stay closed."
+}
+
+-- The sic = -1 sentinel keeps sector non-NULL, but on its own it says nothing about what the
+-- registrant IS. registrant_class supplies that from 1940-Act form evidence. This assertion
+-- fails if a new SIC-less registrant is ingested without being classified, which is the
+-- expected way this table goes stale: a new BDC files, lands on sic = -1, and nothing maps it.
+SELECT
+  'unclassified_without_class' AS check_name,
+  CAST(c.cik AS STRING)        AS key_val,
+  COUNT(*)                     AS n
+FROM ${ref("sec_gold", "dim_company")} c
+WHERE c.sic = -1
+  AND c.registrant_class IS NULL
+GROUP BY c.cik
+
+UNION ALL
+
+-- A class value outside the known vocabulary means the generator emitted something new and
+-- the downstream consumers have not been told about it.
+SELECT
+  'unknown_class_value' AS check_name,
+  registrant_class      AS key_val,
+  COUNT(*)              AS n
+FROM ${ref("sec_silver", "registrant_class")}
+WHERE registrant_class NOT IN (
+  'BDC', 'CLOSED_END_FUND', 'OPEN_END_FUND', 'FACE_AMOUNT_CERTIFICATE',
+  'INSURANCE_SEPARATE_ACCOUNT', 'REGISTERED_INVESTMENT_CO',
+  'INVESTMENT_CO_UNSPECIFIED', 'UNCLASSIFIED_NO_SIGNAL'
+)
+GROUP BY registrant_class
+
+UNION ALL
+
+-- One row per CIK. Duplicates would fan out dim_company on the LEFT JOIN.
+SELECT
+  'registrant_class_dup_cik' AS check_name,
+  CAST(cik AS STRING)        AS key_val,
+  COUNT(*)                   AS n
+FROM ${ref("sec_silver", "registrant_class")}
+GROUP BY cik
+HAVING COUNT(*) > 1
