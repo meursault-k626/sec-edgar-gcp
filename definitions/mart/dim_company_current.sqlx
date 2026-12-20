@@ -1,11 +1,18 @@
 config {
   type: "view",
   schema: "sec_mart",
-  description: "Current company attributes; default dimension view for dashboards."
+  description: "Current company attributes, one row per active Enterprise (Canonical Filers only); default dimension view for dashboards."
 }
 
+-- One row per active Enterprise, not per Filer: sec_star.dim_company_scd2 keeps an
+-- is_current row for EVERY Filer CIK (so superseded CIKs stay queryable), while this mart
+-- view restricts to the Canonical Filer so a dashboard count of companies does not
+-- double-count a reorganized Enterprise. canonical_cik is exposed so callers can join
+-- back to the full Filer-grain dimension.
 SELECT
-  company_sk, cik, company_name, sic, sector, industry,
+  company_sk, cik, canonical_cik, entity_role,
+  company_name, sic, sector, industry,
   country_hq, state_hq, afs, valid_from
 FROM ${ref("sec_star", "dim_company_scd2")}
 WHERE is_current = TRUE
+  AND cik = canonical_cik
