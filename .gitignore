@@ -23,3 +23,6 @@ __pycache__/
 data/
 node_modules/
 .DS_Store
+
+# Windows "mark of the web" sidecars on downloaded files (<name>:Zone.Identifier)
+*:Zone.Identifier
