@@ -91,11 +91,12 @@ SELECT
   g.expected_qtrs,
   g.gold_value_f64 AS unsupported_gold_value
 FROM gold_direct_cells g
-WHERE NOT EXISTS (
-  SELECT 1
-  FROM valid_silver_support s
-  WHERE s.cik = g.cik
-    AND s.ddate_parsed = g.ddate_parsed
-    AND s.metric = g.metric
-    AND ABS(s.value_f64 - g.gold_value_f64) = 0
-)
+LEFT JOIN (
+    SELECT DISTINCT cik, ddate_parsed, metric, value_f64
+    FROM valid_silver_support
+) s
+  ON  s.cik = g.cik
+  AND s.ddate_parsed = g.ddate_parsed
+  AND s.metric = g.metric
+  AND s.value_f64 = g.gold_value_f64
+WHERE s.cik IS NULL
