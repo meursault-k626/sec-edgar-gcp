@@ -27,10 +27,6 @@ def _require(name: str) -> str:
     return v
 
 
-START_YEAR = int(os.environ.get("START_YEAR", "2021"))
-BUCKET = _require("GCS_BUCKET")
-BQ_PROJECT = _require("BQ_PROJECT")
-FRED_API_KEY = _require("FRED_API_KEY")
 WORK = Path("/tmp/work")
 
 # SEC blocks requests without a real contact address. Not optional.
@@ -50,19 +46,50 @@ NUM_COLS = [
     "footnote",
 ]
 
-gcs = storage.Client()
-bq = bigquery.Client(project=BQ_PROJECT)
-bkt = gcs.bucket(BUCKET)
+# Lazy singletons: importing this module must not require GCP credentials or
+# runtime env vars, so tests can `import ingest` on a clean runner. main()
+# re-validates the required vars up front to preserve fail-fast startup.
+_gcs: storage.Client | None = None
+_bq: bigquery.Client | None = None
+_bkt: storage.Bucket | None = None
 
 
-def quarters():
+def _get_bq_project() -> str:
+    return _require("BQ_PROJECT")
+
+
+def _get_fred_api_key() -> str:
+    return _require("FRED_API_KEY")
+
+
+def _get_bq() -> bigquery.Client:
+    global _bq
+    if _bq is None:
+        _bq = bigquery.Client(project=_get_bq_project())
+    return _bq
+
+
+def _get_bkt() -> storage.Bucket:
+    global _gcs, _bkt
+    if _bkt is None:
+        _gcs = storage.Client()
+        _bkt = _gcs.bucket(_require("GCS_BUCKET"))
+    return _bkt
+
+
+def quarters(
+    today: dt.date | None = None,
+    start_year: int | None = None,
+) -> list[str]:
     """2021q1 .. last COMPLETED filing quarter. In Jan-Mar the newest zip is
     Q4 of last year, so never extrapolate off the current month alone."""
-    today = dt.date.today()
+    today = today or dt.date.today()
+    if start_year is None:
+        start_year = int(os.environ.get("START_YEAR", "2021"))
     q_now = (today.month - 1) // 3 + 1
     end_y, end_q = (today.year - 1, 4) if q_now == 1 else (today.year, q_now - 1)
     out = []
-    for y in range(START_YEAR, end_y + 1):
+    for y in range(start_year, end_y + 1):
         for q in range(1, 5):
             if (y, q) <= (end_y, end_q):
                 out.append(f"{y}q{q}")
@@ -75,12 +102,12 @@ def quarter_start(q: str) -> dt.date:
 
 
 def read_json(path, default):
-    blob = bkt.blob(path)
+    blob = _get_bkt().blob(path)
     return json.loads(blob.download_as_text()) if blob.exists() else default
 
 
 def write_json(path, obj):
-    bkt.blob(path).upload_from_string(
+    _get_bkt().blob(path).upload_from_string(
         json.dumps(obj, indent=2), content_type="application/json"
     )
 
@@ -102,9 +129,9 @@ def load_staging(local: Path, table: str, cols: list[str], filing_q: dt.date):
         schema=[bigquery.SchemaField(c, "STRING") for c in cols],
     )
     # Partition decorator: overwrite exactly this quarter's partition on a Revision.
-    target = f"{BQ_PROJECT}.sec_staging.{table}${filing_q.strftime('%Y%m%d')}"
+    target = f"{_get_bq_project()}.sec_staging.{table}${filing_q.strftime('%Y%m%d')}"
     with local.open("rb") as fh:
-        bq.load_table_from_file(fh, target, job_config=cfg).result()
+        _get_bq().load_table_from_file(fh, target, job_config=cfg).result()
 
 
 def process_quarter(q: str, manifest: dict) -> bool:
@@ -143,7 +170,7 @@ def process_quarter(q: str, manifest: dict) -> bool:
 
         fq = quarter_start(q)
         for member in ("num.txt", "sub.txt", "tag.txt"):
-            bkt.blob(f"raw/{q}/{member}").upload_from_filename(qdir / member)
+            _get_bkt().blob(f"raw/{q}/{member}").upload_from_filename(qdir / member)
 
         load_staging(qdir / "num.txt", "num_stg", NUM_COLS, fq)
         load_staging(qdir / "sub.txt", "sub_stg", sub_cols(qdir / "sub.txt"), fq)
@@ -225,14 +252,16 @@ STG = [
 def _load_ndjson(rows: list[dict], table: str, schema: list):
     """Upload NDJSON to GCS (audit copy) then load it to sec_staging."""
     body = "\n".join(json.dumps(r) for r in rows)
-    bkt.blob(f"raw/reference/{table}.json").upload_from_string(body)
+    _get_bkt().blob(f"raw/reference/{table}.json").upload_from_string(body)
     cfg = bigquery.LoadJobConfig(
         source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
         write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
         schema=schema,
     )
-    bq.load_table_from_file(
-        io.BytesIO(body.encode()), f"{BQ_PROJECT}.sec_staging.{table}", job_config=cfg
+    _get_bq().load_table_from_file(
+        io.BytesIO(body.encode()),
+        f"{_get_bq_project()}.sec_staging.{table}",
+        job_config=cfg,
     ).result()
     print(f"{table}: {len(rows)} rows")
 
@@ -243,7 +272,7 @@ def _fred(series: str) -> list[tuple[str, str]]:
         timeout=60,
         params={
             "series_id": series,
-            "api_key": FRED_API_KEY,
+            "api_key": _get_fred_api_key(),
             "file_type": "json",
             "observation_start": "2015-01-01",
         },
@@ -309,7 +338,7 @@ def load_fred_monthly():
     )
 
 
-def load_ecb_frankfurter():
+def load_ecb_frankfurter(today: dt.date | None = None):
     """Tier D — ECB rates via Frankfurter.
 
     Host and parameter names matter: api.frankfurter.app 301-redirects, and the
@@ -318,10 +347,11 @@ def load_ecb_frankfurter():
     already foreign-per-USD -- the same direction as the FRED DEX* series, so
     NO inversion here. Do not "fix" this by inverting it.
     """
+    today = today or dt.date.today()
     rows = []
     for cur in ("PHP",):  # extend as gap currencies are covered
         r = requests.get(
-            f"https://api.frankfurter.dev/v1/2015-01-01..{dt.date.today():%Y-%m-%d}",
+            f"https://api.frankfurter.dev/v1/2015-01-01..{today:%Y-%m-%d}",
             params={"base": "USD", "symbols": cur},
             timeout=120,
         )
@@ -403,6 +433,12 @@ def load_sic_codes():
 
 
 def main():
+    # Fail fast before downloading archives: a missing FRED_API_KEY must abort in
+    # under a second, not after a multi-minute SEC download. Previously enforced
+    # by module-level _require calls, which made the module unimportable in tests.
+    for var in ("GCS_BUCKET", "BQ_PROJECT", "FRED_API_KEY"):
+        _require(var)
+
     WORK.mkdir(parents=True, exist_ok=True)
     manifest = read_json("state/manifest.json", {})
     changed = [q for q in quarters() if process_quarter(q, manifest)]

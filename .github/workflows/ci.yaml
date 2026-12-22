@@ -32,10 +32,10 @@ jobs:
       # Check if storage 2.x -> 3.x jump.
 
       - run: pip install -r requirements-dev.txt
-      - run: ruff check ingest/
-      - run: ruff format --check ingest/
+      - run: ruff check ingest/ tests/
+      - run: ruff format --check ingest/ tests/
       - run: python -m py_compile ingest/ingest.py
-      - run: pytest -q          # no-op until tests exist; fails loudly once they do
+      - run: pytest -q
 
   dataform-compile:
     runs-on: ubuntu-latest
