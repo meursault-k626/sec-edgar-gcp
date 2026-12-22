@@ -34,17 +34,41 @@ resource "google_secret_manager_secret_iam_member" "dataform_git_pat_access" {
   member    = "serviceAccount:${google_project_service_identity.dataform_sa.email}"
 }
 
+# Custom SA that actually runs BigQuery jobs for Dataform (required under strict act-as mode)
+resource "google_service_account" "dataform_runner" {
+  account_id   = "sec-dataform-runner"
+  display_name = "SEC Dataform BigQuery Runner"
+}
+
+# Let Dataform's service agent borrow the custom runner badge
+resource "google_service_account_iam_member" "dataform_agent_act_as" {
+  for_each = toset([
+    "roles/iam.serviceAccountUser",
+    "roles/iam.serviceAccountTokenCreator",
+  ])
+  service_account_id = google_service_account.dataform_runner.name
+  role               = each.value
+  member             = "serviceAccount:${google_project_service_identity.dataform_sa.email}"
+}
+
+# Let Cloud Workflows (sec-orchestrator) authorize the custom runner badge on monthly runs
+resource "google_service_account_iam_member" "orch_act_as_dataform_runner" {
+  service_account_id = google_service_account.dataform_runner.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.orch_sa.email}"
+}
+
 resource "google_project_iam_member" "dataform_bq_job_user" {
   project = var.project_id
   role    = "roles/bigquery.jobUser"
-  member  = "serviceAccount:${google_project_service_identity.dataform_sa.email}"
+  member  = "serviceAccount:${google_service_account.dataform_runner.email}"
 }
 
 resource "google_bigquery_dataset_iam_member" "dataform_bq_editor" {
   for_each   = toset(["sec_staging", "sec_bronze", "sec_quarantine", "sec_silver", "sec_gold", "sec_star", "sec_mart"])
   dataset_id = each.value
   role       = "roles/bigquery.dataEditor"
-  member     = "serviceAccount:${google_project_service_identity.dataform_sa.email}"
+  member     = "serviceAccount:${google_service_account.dataform_runner.email}"
 }
 
 resource "google_workflows_workflow" "monthly_pipeline" {
@@ -71,15 +95,18 @@ resource "google_cloud_scheduler_job" "monthly_trigger" {
 
 # Dataform (uses google-beta provider)
 resource "google_dataform_repository" "sec_repo" {
-  provider = google-beta
-  name     = "sec-edgar-gcp"
-  region   = var.region
+  provider        = google-beta
+  name            = "sec-edgar-gcp"
+  region          = var.region
+  service_account = google_service_account.dataform_runner.email
 
   git_remote_settings {
     url                                 = var.github_repo_url # https://github.com/meursault-k626/sec-edgar-gcp.git
     default_branch                      = "main"
     authentication_token_secret_version = "projects/${var.project_id}/secrets/${var.dataform_git_pat_secret_id}/versions/latest"
   }
+
+  depends_on = [google_service_account_iam_member.dataform_agent_act_as]
 }
 
 resource "google_dataform_repository_release_config" "prod" {
