@@ -225,19 +225,31 @@ def test_load_fred_monthly_keeps_month_start(monkeypatch):
 
 @responses.activate
 def test_load_ecb_frankfurter_not_inverted(monkeypatch):
+    """Single bulk v2 call, not inverted, drops pre-2015 / non-positive / dupes."""
+    monkeypatch.setattr(ingest, "FRANKFURTER_CURRENCIES", ("PHP", "PEN"))
     responses.add(
         responses.GET,
-        "https://api.frankfurter.dev/v1/2015-01-01..2025-06-15",
+        ingest.FRANKFURTER_URL,
         match=[
-            responses.matchers.query_param_matcher({"base": "USD", "symbols": "PHP"})
+            responses.matchers.query_param_matcher(
+                {
+                    "base": "USD",
+                    "quotes": "PHP,PEN",
+                    "from": "2015-01-01",
+                    "to": "2025-06-15",
+                }
+            )
         ],
-        json={
-            "rates": {
-                "2024-01-02": {"PHP": 55.66},
-                "2024-01-03": {"PHP": 0},
-                "2024-01-04": {},
-            }
-        },
+        json=[
+            {"date": "2014-12-31", "base": "USD", "quote": "PHP", "rate": 44.7},
+            {"date": "2024-01-02", "base": "USD", "quote": "PHP", "rate": 55.66},
+            {"date": "2024-01-02", "base": "USD", "quote": "PHP", "rate": 55.99},
+            {"date": "2024-01-03", "base": "USD", "quote": "PHP", "rate": 0},
+            {"date": "2024-01-04", "base": "USD", "quote": "PHP", "rate": -1.5},
+            {"date": "2024-01-05", "base": "USD", "quote": "PHP", "rate": None},
+            {"date": "2024-01-02", "base": "USD", "quote": "PEN", "rate": 3.71},
+            {"date": "2024-01-02", "base": "USD", "quote": "SDG", "rate": 600.0},
+        ],
     )
     captured = {}
     monkeypatch.setattr(
@@ -246,6 +258,7 @@ def test_load_ecb_frankfurter_not_inverted(monkeypatch):
         lambda rows, table, schema: captured.update(rows=rows, table=table),
     )
     ingest.load_ecb_frankfurter(today=dt.date(2025, 6, 15))
+    assert len(responses.calls) == 1
     assert captured["table"] == "fx_ecb_stg"
     assert captured["rows"] == [
         {
@@ -253,8 +266,44 @@ def test_load_ecb_frankfurter_not_inverted(monkeypatch):
             "fx_date": "2024-01-02",
             "rate": pytest.approx(55.66),
             "fx_source": "ECB",
-        }
+        },
+        {
+            "currency": "PEN",
+            "fx_date": "2024-01-02",
+            "rate": pytest.approx(3.71),
+            "fx_source": "ECB",
+        },
     ]
+
+
+@responses.activate
+def test_load_ecb_frankfurter_raises_when_currency_missing(monkeypatch):
+    monkeypatch.setattr(ingest, "FRANKFURTER_CURRENCIES", ("PHP", "PEN"))
+    responses.add(
+        responses.GET,
+        ingest.FRANKFURTER_URL,
+        json=[{"date": "2024-01-02", "base": "USD", "quote": "PHP", "rate": 55.66}],
+    )
+    monkeypatch.setattr(ingest, "_load_ndjson", lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeError, match=r"missing currencies: \['PEN'\]"):
+        ingest.load_ecb_frankfurter(today=dt.date(2025, 6, 15))
+
+
+def test_fx_currency_tiers_are_disjoint_and_exclude_known_typos():
+    """No currency may appear in two tiers (protects fx_rates_grain)."""
+    fred_daily = set(ingest.FRED_DAILY.values()) | set(
+        ingest.FRED_DAILY_INVERTED.values()
+    )
+    fred_monthly = set(ingest.FRED_MONTHLY.values())
+    hard_pegs = {"AED", "SAR", "QAR", "PAB"}
+    frankfurter = set(ingest.FRANKFURTER_CURRENCIES)
+
+    assert len(frankfurter) == len(ingest.FRANKFURTER_CURRENCIES)
+    assert frankfurter.isdisjoint(fred_daily)
+    assert frankfurter.isdisjoint(fred_monthly)
+    assert frankfurter.isdisjoint(hard_pegs)
+    # Proven filer typos in Silver must stay excluded so usd-value-purity blocks them.
+    assert frankfurter.isdisjoint({"SDG", "VUV", "TND"})
 
 
 @responses.activate
