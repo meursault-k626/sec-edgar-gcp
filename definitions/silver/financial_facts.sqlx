@@ -22,14 +22,17 @@ WITH facts AS (
 )
 SELECT
   f.* EXCEPT (value),
+  -- USD settlement variants USN (next-day funds) and USS (same-day funds) are 1:1 USD.
+  -- Unconverted currencies stay NULL in `value` so downstream USD tables can never mix
+  -- currencies; the native as-filed amount is always preserved in `value_raw`.
   CASE
-    WHEN f.uom = 'USD'      THEN f.value
-    WHEN r.rate IS NOT NULL THEN SAFE_DIVIDE(f.value, r.rate)
-    ELSE f.value
+    WHEN f.uom IN ('USD', 'USN', 'USS') THEN f.value
+    WHEN r.rate IS NOT NULL             THEN SAFE_DIVIDE(f.value, r.rate)
+    ELSE CAST(NULL AS FLOAT64)
   END AS value,
   f.value AS value_raw,
   CASE
-    WHEN f.uom = 'USD'                      THEN 'AS_FILED'
+    WHEN f.uom IN ('USD', 'USN', 'USS')     THEN 'AS_FILED'
     WHEN r.rate IS NOT NULL                 THEN 'FX_DERIVED'
     WHEN f.uom IN ('XRP','ETC','XUA','BTC') THEN 'NOT_A_CURRENCY'
     ELSE 'NO_FX_SERIES'

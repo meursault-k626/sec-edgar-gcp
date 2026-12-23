@@ -22,6 +22,10 @@ WITH long_facts AS (
          f.value, f.value_source, f.fx_rate_quality
   FROM ${ref("sec_silver", "financial_facts")} f
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+  -- Keep monetary rows strictly USD-normalized so value_usd is never NULL or unconverted and
+  -- newer uncovered filings cannot shadow older USD filings in deduped_per_filing or
+  -- is_latest_for_period. Unconverted native amounts remain auditable in sec_silver.financial_facts.
+  WHERE f.value_source IN ('AS_FILED', 'FX_DERIVED')
 
   UNION ALL
 

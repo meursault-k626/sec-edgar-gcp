@@ -1,0 +1,82 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts strict USD value purity across Silver, Gold, Star, and Mart monetary facts: unconverted Silver rows have NULL value, USD/USN/USS map to AS_FILED, Gold has no all-monetary-NULL ghost rows, and Star/Mart monetary rows are strictly USD-backed and non-NULL."
+}
+
+-- (a) Unconverted Silver monetary rows must never populate USD `value` (native amount stays in `value_raw`).
+SELECT
+  'silver_unconverted_has_non_null_value' AS check_name,
+  CONCAT(value_source, '|', uom) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_silver", "financial_facts")}
+WHERE value_source IN ('NO_FX_SERIES', 'NOT_A_CURRENCY')
+  AND value IS NOT NULL
+GROUP BY value_source, uom
+
+UNION ALL
+
+-- (b) USD-backed Silver monetary rows must have non-NULL `value`.
+SELECT
+  'silver_converted_has_null_value' AS check_name,
+  CONCAT(value_source, '|', uom) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_silver", "financial_facts")}
+WHERE value_source IN ('AS_FILED', 'FX_DERIVED')
+  AND value IS NULL
+GROUP BY value_source, uom
+
+UNION ALL
+
+-- (c) USD and ISO 4217 USD settlement variants (USN next-day, USS same-day) must map to AS_FILED.
+SELECT
+  'silver_usd_variant_misclassified' AS check_name,
+  CONCAT(uom, '|', COALESCE(value_source, 'NULL')) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_silver", "financial_facts")}
+WHERE uom IN ('USD', 'USN', 'USS')
+  AND value_source != 'AS_FILED'
+GROUP BY uom, value_source
+
+UNION ALL
+
+-- (d) Gold annual rows must carry at least one non-NULL USD output monetary measure (no ghost stubs).
+SELECT
+  'gold_all_monetary_null_ghost_row' AS check_name,
+  CONCAT(CAST(cik AS STRING), '|', CAST(ddate_parsed AS STRING)) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_gold", "fact_financials")}
+WHERE COALESCE(
+  revenue, net_income, operating_income, assets, liabilities, equity, cash,
+  operating_cash_flow, financing_cash_flow, investing_cash_flow,
+  current_assets, current_liabilities, retained_earnings, sga_expense,
+  pretax_income, income_tax_expense, operating_expenses, gross_profit,
+  capex, sbc_expense, depreciation_amort, interest_expense, ppe_net
+) IS NULL
+GROUP BY cik, ddate_parsed
+
+UNION ALL
+
+-- (e) Star fact_metric_long monetary rows must be strictly AS_FILED/FX_DERIVED with non-NULL value_usd.
+SELECT
+  'star_metric_long_monetary_unconverted_or_null' AS check_name,
+  CONCAT(COALESCE(f.value_source, 'NULL'), '|', m.metric) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_star", "fact_metric_long")} f
+JOIN ${ref("sec_star", "dim_metric")} m USING (metric_sk)
+WHERE m.unit_type = 'monetary'
+  AND (f.value_source NOT IN ('AS_FILED', 'FX_DERIVED') OR f.value_usd IS NULL)
+GROUP BY f.value_source, m.metric
+
+UNION ALL
+
+-- (f) Mart fact_metric_latest monetary rows must be strictly AS_FILED/FX_DERIVED with non-NULL value_usd.
+SELECT
+  'mart_metric_latest_monetary_unconverted_or_null' AS check_name,
+  CONCAT(COALESCE(f.value_source, 'NULL'), '|', m.metric) AS key_val,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "fact_metric_latest")} f
+JOIN ${ref("sec_star", "dim_metric")} m USING (metric_sk)
+WHERE m.unit_type = 'monetary'
+  AND (f.value_source NOT IN ('AS_FILED', 'FX_DERIVED') OR f.value_usd IS NULL)
+GROUP BY f.value_source, m.metric
