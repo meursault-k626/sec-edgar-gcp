@@ -1,7 +1,7 @@
 config {
   type: "assertion",
   schema: "sec_quarantine",
-  description: "Asserts every non-null direct measure in sec_gold.fact_financials is backed by an annual-form Silver fact with strict duration (qtrs = 0 for instant balance-sheet metrics, qtrs = 4 for annual flow metrics)."
+  description: "Asserts every non-null direct measure in sec_gold.fact_financials is backed by an annual-form USD-normalized Silver fact with strict duration (qtrs = 0 for instant balance-sheet metrics, qtrs = 4 for annual flow metrics)."
 }
 
 -- gold_annual_grain checks GROUP BY cik, ddate_parsed HAVING COUNT(*) > 1, which is
@@ -15,6 +15,7 @@ WITH valid_silver_support AS (
   FROM ${ref("sec_silver", "financial_facts")} f
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
   WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND f.value_source IN ('AS_FILED', 'FX_DERIVED')
     AND f.qtrs IN (0, 4)
     AND f.qtrs = IF(
       m.metric IN (

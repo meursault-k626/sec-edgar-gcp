@@ -25,6 +25,9 @@ WITH all_facts AS (
   FROM ${ref("sec_silver", "financial_facts")} f
   JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
   WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    -- Load-bearing USD filter: filed_date DESC and tag_priority ASC sort ahead of currency
+    -- preference in `latest`, so unconverted NULL rows would otherwise shadow older valid USD rows.
+    AND f.value_source IN ('AS_FILED', 'FX_DERIVED')
     AND f.qtrs IN (0, 4)
     AND f.qtrs = IF(
       m.metric IN (
@@ -127,6 +130,20 @@ imputed AS (
     COALESCE(liabilities_filed, liab_and_equity - equity, assets - equity) AS liabilities,
     COALESCE(gross_profit_filed, revenue - cost_of_revenue)                AS gross_profit
   FROM pivoted
+),
+monetary_backed AS (
+  -- Drop rows with zero USD-normalized output monetary measures (EPS/shares-only stubs and
+  -- uncovered-currency ghosts) before WINDOW w runs so LAG(revenue) is never broken by a
+  -- NULL-revenue stub row.
+  SELECT *
+  FROM imputed
+  WHERE COALESCE(
+    revenue, net_income, operating_income, assets, liabilities, equity, cash,
+    operating_cash_flow, financing_cash_flow, investing_cash_flow,
+    current_assets, current_liabilities, retained_earnings, sga_expense,
+    pretax_income, income_tax_expense, operating_expenses, gross_profit,
+    capex, sbc_expense, depreciation_amort, interest_expense, ppe_net
+  ) IS NOT NULL
 )
 SELECT
   cik, ddate_parsed,
@@ -156,5 +173,5 @@ SELECT
      operating_cash_flow - capex, NULL)                                 AS free_cash_flow,
   CASE WHEN LAG(revenue) OVER w > 0
        THEN SAFE_DIVIDE(revenue, LAG(revenue) OVER w) - 1 END           AS yoy_revenue_growth
-FROM imputed
+FROM monetary_backed
 WINDOW w AS (PARTITION BY cik ORDER BY ddate_parsed)
