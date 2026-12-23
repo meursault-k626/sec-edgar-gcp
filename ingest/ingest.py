@@ -338,35 +338,87 @@ def load_fred_monthly():
     )
 
 
-def load_ecb_frankfurter(today: dt.date | None = None):
-    """Tier D — ECB rates via Frankfurter.
+FRANKFURTER_URL = "https://api.frankfurter.dev/v2/rates"
+FRANKFURTER_START_DATE = "2015-01-01"
 
-    Host and parameter names matter: api.frankfurter.app 301-redirects, and the
-    current API is api.frankfurter.dev/v1 taking base=/symbols= (NOT from=/to=).
-    Verified: base=USD&symbols=PHP returns {"PHP": 55.66} for 2024-01-02, i.e.
-    already foreign-per-USD -- the same direction as the FRED DEX* series, so
-    NO inversion here. Do not "fix" this by inverting it.
+# Tier D — Frankfurter v2 consensus-blended central-bank daily rates (133 CBs).
+# Core 6 uncovered SEC currencies + PHP (38 total currencies across Tiers A-D).
+# Intentionally excludes proven filer currency typos in Silver:
+#   SDG (TDCX/AvePoint = SGD typo), VUV (Millennium Group = VND typo),
+#   TND (Legacy Housing = USD typo), plus zero-only AFN/PKR rows.
+FRANKFURTER_CURRENCIES = (
+    "PHP",
+    "PEN",
+    "KZT",
+    "VND",
+    "RUB",
+    "BDT",
+    "PLN",
+)
+
+
+def load_ecb_frankfurter(today: dt.date | None = None):
+    """Tier D — Daily foreign-per-USD rates via Frankfurter v2.
+
+    Frankfurter v1 is deprecated; v2 (/v2/rates) returns a flat JSON array of
+    {"date", "base", "quote", "rate"} objects representing a consensus-blended
+    daily midpoint across 133 central banks (BCRP for PEN, NBK for KZT, CBR +
+    35+ CBs for RUB, BB for BDT, NBP for PLN, 30-CB cross for VND, ECB/CBs for
+    PHP). Direction with base=USD is foreign-per-USD -- identical to FRED DEX*,
+    so NO inversion here. Do not "fix" this by inverting it.
+
+    Frankfurter v2 enforces a 10 req/min/IP HTTP 429 rate limit on date ranges
+    starting before 2021, so fetch all currencies in ONE multi-currency request
+    instead of looping per currency.
     """
     today = today or dt.date.today()
+    expected = set(FRANKFURTER_CURRENCIES)
+    r = requests.get(
+        FRANKFURTER_URL,
+        params={
+            "base": "USD",
+            "quotes": ",".join(FRANKFURTER_CURRENCIES),
+            "from": FRANKFURTER_START_DATE,
+            "to": f"{today:%Y-%m-%d}",
+        },
+        timeout=120,
+    )
+    r.raise_for_status()
+
     rows = []
-    for cur in ("PHP",):  # extend as gap currencies are covered
-        r = requests.get(
-            f"https://api.frankfurter.dev/v1/2015-01-01..{today:%Y-%m-%d}",
-            params={"base": "USD", "symbols": cur},
-            timeout=120,
+    seen_keys: set[tuple[str, str]] = set()
+    seen_currencies: set[str] = set()
+    for item in r.json():
+        cur = item.get("quote")
+        d = item.get("date")
+        raw_rate = item.get("rate")
+        if cur not in expected or not d or raw_rate is None:
+            continue
+        # Querying from=2015-01-01 can return a carried-forward 2014-12-31 holiday
+        # row; drop pre-spine dates so fx_dense's 2015-01-01 spine stays exact.
+        if d < FRANKFURTER_START_DATE:
+            continue
+        rate = float(raw_rate)
+        if rate <= 0:
+            continue
+        key = (cur, d)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        seen_currencies.add(cur)
+        rows.append(
+            {
+                "currency": cur,
+                "fx_date": d,
+                "rate": rate,
+                "fx_source": "ECB",
+            }
         )
-        r.raise_for_status()
-        for d, rates in r.json().get("rates", {}).items():
-            v = rates.get(cur)
-            if v:
-                rows.append(
-                    {
-                        "currency": cur,
-                        "fx_date": d,
-                        "rate": float(v),
-                        "fx_source": "ECB",
-                    }
-                )
+
+    missing = sorted(expected - seen_currencies)
+    if missing:
+        raise RuntimeError(f"Frankfurter v2 response missing currencies: {missing}")
+
     _load_ndjson(rows, "fx_ecb_stg", STG)
 
 
