@@ -1,7 +1,7 @@
 config {
   type: "table",
   schema: "sec_bronze",
-  description: "Unified FX lookup table keyed on (uom, ddate, qtrs) across all four tiers (FRED daily, FRED monthly, hard pegs, ECB).",
+  description: "Unified FX lookup table keyed on (uom, ddate, qtrs) across all four tiers (FRED daily, FRED monthly, hard pegs, Frankfurter v2 central-bank daily).",
   bigquery: {
     clusterBy: ["uom", "ddate", "qtrs"]
   }
@@ -35,7 +35,7 @@ daily_avgs AS (
   WHERE spot IS NOT NULL
 )
 
--- Tier A (FRED daily) + Tier D (ECB): qtrs = 0 -> period-end SPOT
+-- Tier A (FRED daily) + Tier D (Frankfurter v2 in fx_ecb_stg, tagged fx_source = 'ECB'): qtrs = 0 -> period-end SPOT
 SELECT
   currency AS uom,
   FORMAT_DATE('%Y%m%d', fx_date) AS ddate,
@@ -48,7 +48,7 @@ WHERE spot IS NOT NULL
 
 UNION ALL
 
--- Tier A (FRED daily) + Tier D (ECB): qtrs 1..8 -> trailing flow AVERAGE
+-- Tier A (FRED daily) + Tier D (Frankfurter v2 in fx_ecb_stg, tagged fx_source = 'ECB'): qtrs 1..8 -> trailing flow AVERAGE
 SELECT
   a.uom,
   a.ddate,
