@@ -1,0 +1,268 @@
+config {
+  type: "table",
+  schema: "sec_mart",
+  description: "Materialized Enterprise-level annual mart table (Income Statement, Cash Flow, and Balance Sheet) for Looker Studio Pages 1-3 with zero UI blends.",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["sector", "canonical_cik"]
+  }
+}
+
+-- Combines annual flow facts and balance-sheet instant facts at strict Enterprise grain
+-- (one row per canonical_cik, ddate_parsed) so Looker Studio Pages 1-3 never need slow,
+-- row-capped UI Blends. Materialized as a partitioned/clustered table in sec_mart so
+-- Looker Studio queries scan ~2-4 MB directly instead of re-executing the FULL OUTER JOIN
+-- and window functions on every visitor click.
+WITH annual_with_enterprise AS (
+  SELECT
+    c.canonical_cik,
+    c.cik,
+    c.entity_role,
+    c.company_name,
+    c.sic,
+    c.sector,
+    c.industry,
+    c.country_hq,
+    c.state_hq,
+    c.afs,
+    f.company_sk,
+    f.date_sk,
+    f.ddate_parsed,
+    f.revenue,
+    f.net_income,
+    f.operating_income,
+    f.pretax_income,
+    f.income_tax_expense,
+    f.sga_expense,
+    f.operating_expenses,
+    f.gross_profit,
+    f.interest_expense,
+    f.operating_cash_flow,
+    f.financing_cash_flow,
+    f.investing_cash_flow,
+    f.capex,
+    f.sbc_expense,
+    f.depreciation_amort,
+    f.eps_basic,
+    f.eps_diluted,
+    f.eps_uom,
+    f.shares_diluted_wavg,
+    f.shares_basic_wavg,
+    f.ebitda,
+    f.net_margin,
+    f.operating_margin,
+    f.gross_margin,
+    f.ebitda_margin,
+    f.effective_tax_rate,
+    f.free_cash_flow,
+    f.yoy_revenue_growth,
+    f.roa,
+    f.roe
+  FROM ${ref("sec_star", "fact_financials_annual")} f
+  JOIN ${ref("sec_star", "dim_company_scd2")} c
+    ON f.company_sk = c.company_sk
+),
+balance_with_enterprise AS (
+  SELECT
+    c.canonical_cik,
+    c.cik,
+    c.entity_role,
+    c.company_name,
+    c.sic,
+    c.sector,
+    c.industry,
+    c.country_hq,
+    c.state_hq,
+    c.afs,
+    b.company_sk,
+    b.date_sk,
+    b.ddate_parsed,
+    b.assets,
+    b.liabilities,
+    b.liabilities_source,
+    b.equity,
+    b.cash,
+    b.current_assets,
+    b.current_liabilities,
+    b.retained_earnings,
+    b.ppe_net,
+    b.shares_outstanding,
+    b.working_capital,
+    b.current_ratio
+  FROM ${ref("sec_star", "fact_balance_instant")} b
+  JOIN ${ref("sec_star", "dim_company_scd2")} c
+    ON b.company_sk = c.company_sk
+),
+combined AS (
+  -- Both inputs are asserted unique on (canonical_cik, date_sk) by enterprise_dedup.sqlx,
+  -- so joining on (canonical_cik, date_sk) guarantees zero fan-out even when a split-CIK
+  -- Enterprise files an annual balance sheet without an income statement in a period.
+  SELECT
+    COALESCE(a.canonical_cik, b.canonical_cik)     AS canonical_cik,
+    COALESCE(a.cik, b.cik)                         AS filing_cik,
+    COALESCE(a.entity_role, b.entity_role)         AS entity_role,
+    COALESCE(a.company_sk, b.company_sk)           AS company_sk,
+    COALESCE(a.date_sk, b.date_sk)                 AS date_sk,
+    COALESCE(a.ddate_parsed, b.ddate_parsed)       AS ddate_parsed,
+    COALESCE(a.company_name, b.company_name)       AS as_reported_company_name,
+    COALESCE(a.sic, b.sic)                         AS as_reported_sic,
+    COALESCE(a.sector, b.sector)                   AS as_reported_sector,
+    COALESCE(a.industry, b.industry)               AS as_reported_industry,
+    COALESCE(a.country_hq, b.country_hq)           AS as_reported_country_hq,
+    COALESCE(a.state_hq, b.state_hq)               AS as_reported_state_hq,
+    COALESCE(a.afs, b.afs)                         AS as_reported_afs,
+
+    -- Income statement & cash flow (annual flow, qtrs = 4)
+    a.revenue,
+    a.net_income,
+    a.operating_income,
+    a.pretax_income,
+    a.income_tax_expense,
+    a.sga_expense,
+    a.operating_expenses,
+    a.gross_profit,
+    a.interest_expense,
+    a.operating_cash_flow,
+    a.financing_cash_flow,
+    a.investing_cash_flow,
+    a.capex,
+    a.sbc_expense,
+    a.depreciation_amort,
+    a.eps_basic,
+    a.eps_diluted,
+    a.eps_uom,
+    a.shares_diluted_wavg,
+    a.shares_basic_wavg,
+    a.ebitda,
+    a.free_cash_flow,
+    a.net_margin,
+    a.operating_margin,
+    a.gross_margin,
+    a.ebitda_margin,
+    a.effective_tax_rate,
+    a.yoy_revenue_growth,
+    a.roa,
+    a.roe,
+
+    -- Balance sheet (point-in-time instant, qtrs = 0)
+    b.assets,
+    b.liabilities,
+    b.liabilities_source,
+    b.equity,
+    b.cash,
+    b.current_assets,
+    b.current_liabilities,
+    b.retained_earnings,
+    b.ppe_net,
+    b.shares_outstanding,
+    b.working_capital,
+    b.current_ratio
+  FROM annual_with_enterprise a
+  FULL OUTER JOIN balance_with_enterprise b
+    ON  a.canonical_cik = b.canonical_cik
+    AND a.date_sk       = b.date_sk
+)
+SELECT
+  c.company_sk,
+  c.date_sk,
+  c.canonical_cik,
+  c.filing_cik,
+  c.entity_role,
+
+  -- Current Enterprise identity (rolls up renames & predecessor CIKs in Looker slicers)
+  COALESCE(cur.company_name, c.as_reported_company_name) AS company_name,
+  COALESCE(cur.sic, c.as_reported_sic)                   AS sic,
+  COALESCE(cur.sector, c.as_reported_sector)             AS sector,
+  COALESCE(cur.industry, c.as_reported_industry)         AS industry,
+  COALESCE(cur.country_hq, c.as_reported_country_hq)     AS country_hq,
+  COALESCE(cur.state_hq, c.as_reported_state_hq)         AS state_hq,
+  COALESCE(cur.afs, c.as_reported_afs)                   AS afs,
+
+  -- Point-in-time SCD2 identity as filed for that fiscal period
+  c.as_reported_company_name,
+  c.as_reported_sic,
+  c.as_reported_sector,
+  c.as_reported_industry,
+
+  -- Conformed period calendar attributes (ddate_parsed enables BQ partition pruning)
+  c.ddate_parsed,
+  d.year                                                 AS fiscal_year,
+  d.quarter                                              AS fiscal_quarter,
+  d.year_quarter,
+  d.is_year_end,
+
+  -- Looker Studio convenience flags (prevent multi-year double counting & passive-trust noise)
+  (c.revenue IS NOT NULL OR c.net_income IS NOT NULL)    AS has_income_statement,
+  (c.assets IS NOT NULL OR c.equity IS NOT NULL)         AS has_balance_sheet,
+  (
+    COALESCE(cur.sic, c.as_reported_sic) > 0
+    AND COALESCE(cur.sic, c.as_reported_sic) != 6221
+  )                                                      AS is_operating_company,
+  (COALESCE(cur.sic, c.as_reported_sic) = 6221)          AS is_bullion_or_commodity_trust,
+  (COALESCE(cur.sic, c.as_reported_sic) = -1)            AS is_unclassified_sic,
+  ROW_NUMBER() OVER (
+    PARTITION BY c.canonical_cik
+    ORDER BY c.ddate_parsed DESC
+  ) = 1                                                  AS is_latest_enterprise_fy,
+  (
+    (c.revenue IS NOT NULL OR c.net_income IS NOT NULL)
+    AND ROW_NUMBER() OVER (
+      PARTITION BY c.canonical_cik
+      ORDER BY IF(c.revenue IS NOT NULL OR c.net_income IS NOT NULL, 0, 1), c.ddate_parsed DESC
+    ) = 1
+  )                                                      AS is_latest_income_fy,
+
+  -- Additive USD flow measures (prefer SUM()/SUM() in Looker Studio calculated ratios)
+  c.revenue,
+  c.net_income,
+  c.operating_income,
+  c.pretax_income,
+  c.income_tax_expense,
+  c.sga_expense,
+  c.operating_expenses,
+  c.gross_profit,
+  c.interest_expense,
+  c.operating_cash_flow,
+  c.financing_cash_flow,
+  c.investing_cash_flow,
+  c.capex,
+  c.sbc_expense,
+  c.depreciation_amort,
+  c.ebitda,
+  c.free_cash_flow,
+
+  -- Additive USD balance-sheet instant measures
+  c.assets,
+  c.liabilities,
+  c.liabilities_source,
+  c.equity,
+  c.cash,
+  c.current_assets,
+  c.current_liabilities,
+  c.retained_earnings,
+  c.ppe_net,
+  c.working_capital,
+
+  -- Non-additive per-share and share-count measures (single-company Page 2 only)
+  c.eps_basic,
+  c.eps_diluted,
+  c.eps_uom,
+  c.shares_outstanding,
+  c.shares_diluted_wavg,
+  c.shares_basic_wavg,
+
+  -- Pre-computed single-company ratios (use weighted SUM/SUM calculated fields for rollups)
+  c.net_margin,
+  c.operating_margin,
+  c.gross_margin,
+  c.ebitda_margin,
+  c.effective_tax_rate,
+  c.yoy_revenue_growth,
+  c.roa,
+  c.roe,
+  c.current_ratio
+FROM combined c
+LEFT JOIN ${ref("sec_mart", "dim_company_current")} cur
+  ON c.canonical_cik = cur.canonical_cik
+JOIN ${ref("sec_star", "dim_date")} d
+  ON c.date_sk = d.date_sk

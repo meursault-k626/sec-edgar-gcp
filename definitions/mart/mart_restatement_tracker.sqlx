@@ -1,0 +1,108 @@
+config {
+  type: "table",
+  schema: "sec_mart",
+  description: "Materialized annual monetary restatement tracker comparing first-filed vs. latest-filed USD values across filings for Looker Studio Page 4.",
+  bigquery: {
+    partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
+    clusterBy: ["metric", "sector", "canonical_cik"]
+  }
+}
+
+-- Materialized as a partitioned/clustered table (~85k rows / ~10 MB) instead of a view so
+-- Looker Studio Page 4 restatement clicks scan ~10 MB instead of ~598 MB of fact_metric_long.
+-- Surfaces genuine accounting revisions where a Filer reported an annual monetary metric
+-- across 2+ filings and the latest USD value differs from the first-filed USD value.
+WITH annual_monetary_versions AS (
+  -- Predicate pushdown: restrict to multi-version USD-backed monetary facts on strict annual
+  -- grain (qtrs = 0 for BS instant, qtrs = 4 for IS/CF flow) before aggregating versions.
+  SELECT
+    c.cik,
+    c.canonical_cik,
+    COALESCE(cur.company_name, c.company_name) AS company_name,
+    COALESCE(cur.sector, c.sector)             AS sector,
+    COALESCE(cur.industry, c.industry)         AS industry,
+    f.ddate_parsed,
+    m.statement,
+    m.metric,
+    f.qtrs,
+    fl.filed_date,
+    fl.adsh,
+    fl.form,
+    f.value_usd,
+    f.value_source
+  FROM ${ref("sec_star", "fact_metric_long")} f
+  JOIN ${ref("sec_star", "dim_metric")} m
+    ON f.metric_sk = m.metric_sk
+  JOIN ${ref("sec_star", "dim_filing")} fl
+    ON f.filing_sk = fl.filing_sk
+  JOIN ${ref("sec_star", "dim_company_scd2")} c
+    ON f.company_sk = c.company_sk
+  LEFT JOIN ${ref("sec_mart", "dim_company_current")} cur
+    ON c.canonical_cik = cur.canonical_cik
+  WHERE f.version_count >= 2
+    AND f.value_source IN ('AS_FILED', 'FX_DERIVED')
+    AND f.value_usd IS NOT NULL
+    AND m.unit_type = 'monetary'
+    AND fl.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND f.qtrs = IF(m.statement = 'BS', 0, 4)
+),
+first_and_latest AS (
+  SELECT
+    cik,
+    ANY_VALUE(canonical_cik) AS canonical_cik,
+    ANY_VALUE(company_name)  AS company_name,
+    ANY_VALUE(sector)        AS sector,
+    ANY_VALUE(industry)      AS industry,
+    ddate_parsed,
+    statement,
+    metric,
+    qtrs,
+    COUNT(*)                 AS filing_versions,
+    ARRAY_AGG(
+      STRUCT(filed_date, adsh, form, value_usd, value_source)
+      ORDER BY filed_date ASC, adsh ASC
+      LIMIT 1
+    )[OFFSET(0)]             AS first_obs,
+    ARRAY_AGG(
+      STRUCT(filed_date, adsh, form, value_usd, value_source)
+      ORDER BY filed_date DESC, adsh DESC
+      LIMIT 1
+    )[OFFSET(0)]             AS latest_obs
+  FROM annual_monetary_versions
+  GROUP BY cik, ddate_parsed, statement, metric, qtrs
+  HAVING COUNT(*) >= 2
+)
+SELECT
+  cik,
+  canonical_cik,
+  company_name,
+  sector,
+  industry,
+  ddate_parsed,
+  EXTRACT(YEAR FROM ddate_parsed)                                     AS fiscal_year,
+  statement,
+  metric,
+  qtrs,
+  filing_versions,
+  first_obs.filed_date                                                AS first_filed_date,
+  first_obs.form                                                      AS first_form,
+  first_obs.adsh                                                      AS first_adsh,
+  first_obs.value_usd                                                 AS first_value_usd,
+  first_obs.value_source                                              AS first_value_source,
+  latest_obs.filed_date                                               AS latest_filed_date,
+  latest_obs.form                                                     AS latest_form,
+  latest_obs.adsh                                                     AS latest_adsh,
+  latest_obs.value_usd                                                AS latest_value_usd,
+  latest_obs.value_source                                             AS latest_value_source,
+  (first_obs.value_source = latest_obs.value_source)                  AS is_same_value_source,
+  (ABS(latest_obs.value_usd - first_obs.value_usd) >= 1000000)        AS is_material_1m,
+  latest_obs.value_usd - first_obs.value_usd                          AS revision_delta_usd,
+  ABS(latest_obs.value_usd - first_obs.value_usd)                     AS abs_revision_delta_usd,
+  IF(
+    ABS(first_obs.value_usd) > 0,
+    SAFE_DIVIDE(latest_obs.value_usd - first_obs.value_usd, ABS(first_obs.value_usd)),
+    NULL
+  )                                                                   AS revision_pct,
+  IF(latest_obs.value_usd > first_obs.value_usd, 'UPWARD', 'DOWNWARD') AS revision_direction
+FROM first_and_latest
+WHERE ABS(latest_obs.value_usd - first_obs.value_usd) > 0

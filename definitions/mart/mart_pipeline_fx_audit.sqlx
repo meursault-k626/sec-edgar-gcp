@@ -1,0 +1,59 @@
+config {
+  type: "table",
+  schema: "sec_mart",
+  description: "Materialized pre-aggregated FX conversion coverage and restatement telemetry over sec_star.fact_metric_long for Looker Studio Page 4.",
+  bigquery: {
+    clusterBy: ["period_year", "statement", "value_source"]
+  }
+}
+
+-- Materialized as a compact table (~15.6k rows / ~1 MB) instead of a view so Looker Studio
+-- Page 4 telemetry clicks scan ~1 MB instead of re-scanning ~388 MB of fact_metric_long.
+-- Exposes only strictly additive counts and USD sums so Looker rollups never mis-aggregate.
+WITH pre_agg AS (
+  SELECT
+    EXTRACT(YEAR FROM f.ddate_parsed)          AS period_year,
+    f.company_sk,
+    f.metric_sk,
+    f.value_source,
+    COALESCE(f.fx_rate_quality, 'NONE')        AS fx_rate_quality,
+    f.is_latest_for_period,
+    COUNT(*)                                   AS fact_count,
+    COUNTIF(f.version_count >= 2)              AS restated_fact_count,
+    SUM(
+      IF(f.value_source IN ('AS_FILED', 'FX_DERIVED'), f.value_usd, NULL)
+    )                                          AS raw_sum_value_usd
+  FROM ${ref("sec_star", "fact_metric_long")} f
+  GROUP BY 1, 2, 3, 4, 5, 6
+),
+company_sector AS (
+  -- Resolve each point-in-time company_sk to its current Enterprise sector (falling back to
+  -- point-in-time sector if the Filer is retired without a current canonical row).
+  SELECT
+    scd.company_sk,
+    COALESCE(cur.sector, scd.sector) AS sector
+  FROM ${ref("sec_star", "dim_company_scd2")} scd
+  LEFT JOIN ${ref("sec_mart", "dim_company_current")} cur
+    ON scd.canonical_cik = cur.canonical_cik
+)
+SELECT
+  p.period_year,
+  DATE(p.period_year, 1, 1)                                          AS period_year_date,
+  m.statement,
+  m.metric,
+  m.unit_type,
+  m.is_additive,
+  cs.sector,
+  p.value_source,
+  p.fx_rate_quality,
+  p.is_latest_for_period,
+  SUM(p.fact_count)                                                  AS fact_count,
+  SUM(p.restated_fact_count)                                         AS restated_fact_count,
+  -- Guard against summing non-additive metrics (EPS, share counts) in BI charts.
+  IF(m.is_additive, SUM(p.raw_sum_value_usd), CAST(NULL AS FLOAT64)) AS sum_value_usd
+FROM pre_agg p
+JOIN ${ref("sec_star", "dim_metric")} m
+  ON p.metric_sk = m.metric_sk
+JOIN company_sector cs
+  ON p.company_sk = cs.company_sk
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
