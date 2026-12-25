@@ -1,7 +1,7 @@
 config {
   type: "assertion",
   schema: "sec_quarantine",
-  description: "Asserts the five fx_rate_quality tiers subdivide FX_DERIVED with zero over/undercount."
+  description: "Asserts the six fx_rate_quality values across all four FX tiers subdivide FX_DERIVED with zero over/undercount."
 }
 
 SELECT * FROM (
