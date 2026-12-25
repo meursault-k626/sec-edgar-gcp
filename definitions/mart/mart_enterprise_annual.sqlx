@@ -161,6 +161,23 @@ combined AS (
   FULL OUTER JOIN balance_with_enterprise b
     ON  a.canonical_cik = b.canonical_cik
     AND a.date_sk       = b.date_sk
+),
+-- One main ticker per CIK, so the join below cannot fan out the (canonical_cik, ddate_parsed)
+-- grain. SEC lists every share class, preferred issue and foreign OTC line per CIK, and
+-- staging does not keep SEC's own order, so rank: no hyphen (BAC over BAC-PB), then not a
+-- 5-letter foreign OTC symbol ending in F (NVO over NONOF), then shortest, then A-Z.
+main_ticker AS (
+  SELECT cik, ticker
+  FROM ${ref("sec_staging", "company_tickers_stg")}
+  WHERE ticker IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY cik
+    ORDER BY
+      STRPOS(ticker, '-') > 0,
+      LENGTH(ticker) = 5 AND ENDS_WITH(ticker, 'F'),
+      LENGTH(ticker),
+      ticker
+  ) = 1
 )
 SELECT
   c.company_sk,
@@ -171,6 +188,7 @@ SELECT
 
   -- Current Enterprise identity (rolls up renames & predecessor CIKs in Looker slicers)
   COALESCE(cur.company_name, c.as_reported_company_name) AS company_name,
+  t.ticker,
   COALESCE(cur.sic, c.as_reported_sic)                   AS sic,
   COALESCE(cur.sector, c.as_reported_sector)             AS sector,
   COALESCE(cur.industry, c.as_reported_industry)         AS industry,
@@ -264,5 +282,7 @@ SELECT
 FROM combined c
 LEFT JOIN ${ref("sec_mart", "dim_company_current")} cur
   ON c.canonical_cik = cur.canonical_cik
+LEFT JOIN main_ticker t
+  ON c.canonical_cik = t.cik
 JOIN ${ref("sec_star", "dim_date")} d
   ON c.date_sk = d.date_sk
