@@ -1,0 +1,97 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts grain uniqueness, single latest-year flags, and conservation across the Looker Studio sec_mart tables."
+}
+
+-- (a) mart_enterprise_annual must be strictly unique on (canonical_cik, ddate_parsed).
+SELECT
+  'mart_enterprise_annual_dup_grain' AS check_name,
+  CONCAT(CAST(canonical_cik AS STRING), '|', CAST(ddate_parsed AS STRING)) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_enterprise_annual")}
+GROUP BY 1, 2
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (b) Each Enterprise has at most one is_latest_enterprise_fy = TRUE row.
+SELECT
+  'mart_enterprise_annual_multi_latest_fy' AS check_name,
+  CAST(canonical_cik AS STRING) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_enterprise_annual")}
+WHERE is_latest_enterprise_fy = TRUE
+GROUP BY 1, 2
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (c) Each Enterprise has at most one is_latest_income_fy = TRUE row.
+SELECT
+  'mart_enterprise_annual_multi_latest_income_fy' AS check_name,
+  CAST(canonical_cik AS STRING) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_enterprise_annual")}
+WHERE is_latest_income_fy = TRUE
+GROUP BY 1, 2
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (d) mart_pipeline_fx_audit must be strictly unique on its natural grouping key.
+SELECT
+  'mart_pipeline_fx_audit_dup_grain' AS check_name,
+  CONCAT(
+    CAST(period_year AS STRING), '|',
+    metric, '|',
+    sector, '|',
+    value_source, '|',
+    fx_rate_quality, '|',
+    CAST(is_latest_for_period AS STRING)
+  ) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_pipeline_fx_audit")}
+GROUP BY 1, 2
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (e) Conservation: mart_pipeline_fx_audit fact_count must sum to sec_star.fact_metric_long count.
+SELECT
+  'mart_pipeline_fx_audit_conservation_mismatch' AS check_name,
+  CONCAT(
+    'audit=', CAST(a.audit_total AS STRING),
+    '|star=', CAST(s.star_total AS STRING)
+  ) AS offending_key,
+  ABS(a.audit_total - s.star_total) AS n
+FROM (SELECT SUM(fact_count) AS audit_total FROM ${ref("sec_mart", "mart_pipeline_fx_audit")}) a
+CROSS JOIN (SELECT COUNT(*) AS star_total FROM ${ref("sec_star", "fact_metric_long")}) s
+WHERE a.audit_total != s.star_total
+
+UNION ALL
+
+-- (f) mart_restatement_tracker must be unique on (cik, ddate_parsed, metric, qtrs).
+SELECT
+  'mart_restatement_tracker_dup_grain' AS check_name,
+  CONCAT(
+    CAST(cik AS STRING), '|',
+    CAST(ddate_parsed AS STRING), '|',
+    metric, '|',
+    CAST(qtrs AS STRING)
+  ) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_restatement_tracker")}
+GROUP BY 1, 2
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (g) mart_restatement_tracker must contain only real revisions (non-zero delta).
+SELECT
+  'mart_restatement_tracker_zero_delta' AS check_name,
+  CONCAT(CAST(cik AS STRING), '|', CAST(ddate_parsed AS STRING), '|', metric) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_restatement_tracker")}
+WHERE revision_delta_usd = 0 OR revision_delta_usd IS NULL
+GROUP BY 1, 2
