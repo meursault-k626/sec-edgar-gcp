@@ -1,7 +1,7 @@
 config {
   type: "table",
   schema: "sec_star",
-  description: "Annual flow fact table (income statement & cash flow), one row per Enterprise period: non-canonical Filer rows are suppressed where the Canonical Filer reports the same period.",
+  description: "Annual flow fact table (income statement & cash flow), one row per Enterprise period: the Filer row that carries revenue wins, the Canonical Filer breaks ties.",
   bigquery: {
     partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
     clusterBy: ["company_sk", "date_sk"]
@@ -28,33 +28,38 @@ WITH enterprise AS (
   WHERE g.revenue IS NOT NULL OR g.net_income IS NOT NULL
 ),
 deduped AS (
-  -- Enterprise overlap suppression. A non-canonical Filer row is dropped ONLY when the
-  -- Canonical Filer reports the SAME ddate_parsed -- that period is a restated comparative
-  -- the successor/parent already owns, and keeping both double-counts the Enterprise.
-  -- A predecessor period with NO canonical counterpart is uniquely historical and SURVIVES
-  -- (e.g. BlackRock FY2021 exists only on the superseded CIK 1364742 and must stay).
+  -- One row per Enterprise and period, so two Filers never double-count it. The row with
+  -- revenue wins; between two such rows, the Canonical Filer wins (its comparative is the
+  -- restated one). Without the revenue test a blank-cheque shell's net-income-only row
+  -- replaced the operating company's year (Angel Studios 2022).
   SELECT e.*
   FROM enterprise e
-  WHERE e.cik = e.canonical_cik
-     OR NOT EXISTS (
-       SELECT 1
-       FROM enterprise c
-       WHERE c.cik           = e.canonical_cik
-         AND c.ddate_parsed  = e.ddate_parsed
-     )
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY e.canonical_cik, e.ddate_parsed
+    ORDER BY
+      IF(e.revenue IS NOT NULL, 0, 1),
+      IF(e.cik = e.canonical_cik, 0, 1),
+      e.cik
+  ) = 1
 ),
 stitched AS (
   -- yoy_revenue_growth is recomputed across the Enterprise timeline, overriding Gold's
   -- per-cik window: Gold partitions by cik, so the first year on a successor CIK has no
-  -- LAG and returns NULL exactly at the handover. Partitioning by canonical_cik stitches
+  -- prior year and returns NULL exactly at the handover. Partitioning by canonical_cik stitches
   -- the predecessor's final year to the successor's first year. Rows are unique on
   -- (canonical_cik, ddate_parsed) after suppression, so this window has a total order.
+  -- The comparison period must have ended 350-380 days earlier; otherwise growth is NULL.
   SELECT
     d.*,
-    CASE WHEN LAG(d.revenue) OVER w > 0
-         THEN SAFE_DIVIDE(d.revenue, LAG(d.revenue) OVER w) - 1 END AS enterprise_yoy_revenue_growth
+    IF(LAST_VALUE(d.revenue IGNORE NULLS) OVER year_ago > 0,
+       SAFE_DIVIDE(d.revenue, LAST_VALUE(d.revenue IGNORE NULLS) OVER year_ago) - 1,
+       NULL) AS enterprise_yoy_revenue_growth
   FROM deduped d
-  WINDOW w AS (PARTITION BY d.canonical_cik ORDER BY d.ddate_parsed)
+  WINDOW year_ago AS (
+    PARTITION BY d.canonical_cik
+    ORDER BY UNIX_DATE(d.ddate_parsed)
+    RANGE BETWEEN 380 PRECEDING AND 350 PRECEDING
+  )
 )
 SELECT
   c.company_sk,

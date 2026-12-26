@@ -58,27 +58,82 @@ WITH all_facts AS (
     AND s.qtrs IN (0, 4)
     AND s.qtrs = IF(m.metric = 'shares_outstanding', 0, 4)
 ),
-latest AS (
-  -- Total ordering, verified 0 residual ties on the 23q cache: latest filing first, then
-  -- accounting tag_priority (synonym collisions), then USD/FX preference and tag/version/uom
-  -- (dual-currency 20-F collisions). The duration guard above removes the qtrs axis, which
-  -- is the ONLY remaining tie source and is not expressible as a tiebreak here.
+per_filing_tag AS (
+  -- One value per tag per filing: prefer USD over converted currency (dual-currency 20-F),
+  -- then the latest taxonomy version. The duration guard above already fixed qtrs, so this
+  -- ordering has no ties left.
   SELECT * FROM all_facts
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY cik, ddate_parsed, metric
+    PARTITION BY cik, ddate_parsed, metric, adsh, tag
     ORDER BY
-      filed_date DESC,
-      adsh DESC,
-      tag_priority ASC,
       CASE
         WHEN uom = 'USD' THEN 0
         WHEN value_source = 'AS_FILED' THEN 1
         WHEN value_source = 'FX_DERIVED' THEN 2
         ELSE 3
       END ASC,
-      tag ASC,
       version DESC,
       uom ASC
+  ) = 1
+),
+tag_candidates AS (
+  -- Two candidates per (cik, ddate_parsed, metric):
+  --   newest   = best tag inside the most recent filing;
+  --   main_tag = best tag any filing ever used, taken from the newest filing that has it.
+  -- They are the same row for about 97% of cells.
+  SELECT
+    cik, ddate_parsed, metric,
+    ARRAY_AGG(STRUCT(adsh, tag, value, uom)
+              ORDER BY filed_date DESC, adsh DESC, tag_priority ASC LIMIT 1)[OFFSET(0)] AS newest,
+    ARRAY_AGG(STRUCT(adsh, tag, value, uom)
+              ORDER BY tag_priority ASC, filed_date DESC, adsh DESC LIMIT 1)[OFFSET(0)] AS main_tag
+  FROM per_filing_tag
+  GROUP BY cik, ddate_parsed, metric
+),
+latest AS (
+  -- A later 10-K often repeats an old year only under a broader tag (CME 2021 cash: $160.8B
+  -- including clearing-house deposits, instead of $2.8B). So look at the filing that holds
+  -- main_tag and read what it reported under the newer filing's tag (`same_filing`):
+  --   tag gap = same_filing - main_tag  -> how different the two tags are
+  --   change  = newest - same_filing    -> how much the figure was restated since
+  -- Keep main_tag only when the tag gap is the bigger of the two. Otherwise keep the newest
+  -- value: the tags mean the same thing, or the figure was genuinely restated. When no
+  -- filing shows both tags side by side, same_filing is NULL and the newest value stays.
+  -- Only these four metrics have lower-priority tags with a different meaning (restricted
+  -- cash, minority interests, issued shares). For the others main_tag was wrong about as
+  -- often as it was right (Hesai 2022: Revenues = 0), so the newest filing wins there.
+  SELECT
+    c.cik, c.ddate_parsed, c.metric,
+    IF(
+      c.metric IN ('cash', 'equity', 'net_income', 'shares_outstanding')
+      AND ABS(c.newest.value - same_filing.value) < ABS(same_filing.value - c.main_tag.value),
+      c.main_tag,
+      c.newest
+    ).*
+  FROM tag_candidates c
+  LEFT JOIN per_filing_tag same_filing
+    ON  same_filing.cik          = c.cik
+    AND same_filing.ddate_parsed = c.ddate_parsed
+    AND same_filing.metric       = c.metric
+    AND same_filing.adsh         = c.main_tag.adsh
+    -- 'Equity' is the IFRS name of the same total, so a filer that changed taxonomy still matches.
+    AND IF(same_filing.tag = 'Equity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest', same_filing.tag)
+      = IF(c.newest.tag = 'Equity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest', c.newest.tag)
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY c.cik, c.ddate_parsed, c.metric
+    ORDER BY IF(same_filing.tag = c.newest.tag, 0, 1)
+  ) = 1
+),
+total_equity AS (
+  -- Equity including minority interests. Used only to impute liabilities below: total
+  -- liabilities = liabilities and equity - TOTAL equity, not the parent's share of it.
+  -- Redeemable minority interests sit outside equity, so they still count as liabilities.
+  SELECT cik, ddate_parsed, value AS equity_incl_nci
+  FROM per_filing_tag
+  WHERE tag IN ('StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest', 'Equity')
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY cik, ddate_parsed
+    ORDER BY filed_date DESC, adsh DESC, tag_priority ASC
   ) = 1
 ),
 pivoted AS (
@@ -127,14 +182,19 @@ imputed AS (
       WHEN liab_and_equity IS NOT NULL AND equity IS NOT NULL THEN 'IMPUTED_LSE_MINUS_EQUITY'
       WHEN assets IS NOT NULL AND equity IS NOT NULL          THEN 'IMPUTED_ASSETS_MINUS_EQUITY'
     END AS liabilities_source,
-    COALESCE(liabilities_filed, liab_and_equity - equity, assets - equity) AS liabilities,
+    COALESCE(
+      liabilities_filed,
+      liab_and_equity - COALESCE(equity_incl_nci, equity),
+      assets          - COALESCE(equity_incl_nci, equity)
+    )                                                                      AS liabilities,
     COALESCE(gross_profit_filed, revenue - cost_of_revenue)                AS gross_profit
   FROM pivoted
+  LEFT JOIN total_equity USING (cik, ddate_parsed)
 ),
 monetary_backed AS (
   -- Drop rows with zero USD-normalized output monetary measures (EPS/shares-only stubs and
-  -- uncovered-currency ghosts) before WINDOW w runs so LAG(revenue) is never broken by a
-  -- NULL-revenue stub row.
+  -- uncovered-currency ghosts) before the growth window runs, so a stub row never
+  -- reaches the output.
   SELECT *
   FROM imputed
   WHERE COALESCE(
@@ -171,7 +231,14 @@ SELECT
      SAFE_DIVIDE(income_tax_expense, pretax_income), NULL)              AS effective_tax_rate,
   IF(operating_cash_flow IS NOT NULL AND capex IS NOT NULL,
      operating_cash_flow - capex, NULL)                                 AS free_cash_flow,
-  CASE WHEN LAG(revenue) OVER w > 0
-       THEN SAFE_DIVIDE(revenue, LAG(revenue) OVER w) - 1 END           AS yoy_revenue_growth
+  -- Compared with the period that ended 350-380 days earlier, not with the previous row:
+  -- a changed fiscal year-end can put the previous row only 90 days back. NULL if none.
+  IF(LAST_VALUE(revenue IGNORE NULLS) OVER year_ago > 0,
+     SAFE_DIVIDE(revenue, LAST_VALUE(revenue IGNORE NULLS) OVER year_ago) - 1,
+     NULL)                                                              AS yoy_revenue_growth
 FROM monetary_backed
-WINDOW w AS (PARTITION BY cik ORDER BY ddate_parsed)
+WINDOW year_ago AS (
+  PARTITION BY cik
+  ORDER BY UNIX_DATE(ddate_parsed)
+  RANGE BETWEEN 380 PRECEDING AND 350 PRECEDING
+)
