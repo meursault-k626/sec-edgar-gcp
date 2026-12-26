@@ -1,10 +1,10 @@
 config {
   type: "assertion",
   schema: "sec_quarantine",
-  description: "Asserts Enterprise-level dedup integrity: no canonical period duplicates in the Star facts, a closed and single-valued Filer -> Enterprise map, and one mart row per active Enterprise."
+  description: "Asserts Enterprise-level dedup integrity: no canonical period duplicates in the Star facts, a closed and single-valued Filer -> Enterprise map, one mart row per active Enterprise, and no assets or revenue lost in the dedup."
 }
 
--- Any row returned is a violation. Five independent checks are unioned so a single
+-- Any row returned is a violation. Seven independent checks are unioned so a single
 -- assertion covers the whole Enterprise dedup contract; `check_name` names the failing rule.
 
 -- (a) Two Filers of one Enterprise must never both report the same annual period.
@@ -70,3 +70,64 @@ SELECT
 FROM ${ref("sec_mart", "dim_company_current")}
 GROUP BY 1, 2
 HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (f) The dedup must not lose a balance sheet: if any Filer of an Enterprise has non-zero
+-- total assets on a date in Gold, the Star row for that date must have them too.
+SELECT
+  'balance_sheet_lost' AS check_name,
+  CONCAT(CAST(g.canonical_cik AS STRING), '|', CAST(g.ddate_parsed AS STRING)) AS offending_key,
+  COUNT(*) AS n
+FROM (
+  SELECT DISTINCT COALESCE(m.canonical_cik, f.cik) AS canonical_cik, f.ddate_parsed
+  FROM ${ref("sec_gold", "fact_financials")} f
+  LEFT JOIN ${ref("sec_silver", "company_entity_map")} m
+    ON  f.cik = m.cik
+    AND (m.valid_through IS NULL OR f.ddate_parsed <= m.valid_through)
+  WHERE f.assets != 0
+) g
+LEFT JOIN (
+  SELECT DISTINCT COALESCE(m.canonical_cik, c.cik) AS canonical_cik, b.ddate_parsed
+  FROM ${ref("sec_star", "fact_balance_instant")} b
+  JOIN ${ref("sec_star", "dim_company_scd2")} c
+    ON b.company_sk = c.company_sk
+  LEFT JOIN ${ref("sec_silver", "company_entity_map")} m
+    ON  c.cik = m.cik
+    AND (m.valid_through IS NULL OR b.ddate_parsed <= m.valid_through)
+  WHERE b.assets != 0
+) s
+  ON  s.canonical_cik = g.canonical_cik
+  AND s.ddate_parsed  = g.ddate_parsed
+WHERE s.canonical_cik IS NULL
+GROUP BY 1, 2
+
+UNION ALL
+
+-- (g) Same rule for revenue in the annual flow fact.
+SELECT
+  'revenue_lost' AS check_name,
+  CONCAT(CAST(g.canonical_cik AS STRING), '|', CAST(g.ddate_parsed AS STRING)) AS offending_key,
+  COUNT(*) AS n
+FROM (
+  SELECT DISTINCT COALESCE(m.canonical_cik, f.cik) AS canonical_cik, f.ddate_parsed
+  FROM ${ref("sec_gold", "fact_financials")} f
+  LEFT JOIN ${ref("sec_silver", "company_entity_map")} m
+    ON  f.cik = m.cik
+    AND (m.valid_through IS NULL OR f.ddate_parsed <= m.valid_through)
+  WHERE f.revenue IS NOT NULL
+) g
+LEFT JOIN (
+  SELECT DISTINCT COALESCE(m.canonical_cik, c.cik) AS canonical_cik, a.ddate_parsed
+  FROM ${ref("sec_star", "fact_financials_annual")} a
+  JOIN ${ref("sec_star", "dim_company_scd2")} c
+    ON a.company_sk = c.company_sk
+  LEFT JOIN ${ref("sec_silver", "company_entity_map")} m
+    ON  c.cik = m.cik
+    AND (m.valid_through IS NULL OR a.ddate_parsed <= m.valid_through)
+  WHERE a.revenue IS NOT NULL
+) s
+  ON  s.canonical_cik = g.canonical_cik
+  AND s.ddate_parsed  = g.ddate_parsed
+WHERE s.canonical_cik IS NULL
+GROUP BY 1, 2
