@@ -162,11 +162,41 @@ combined AS (
     ON  a.canonical_cik = b.canonical_cik
     AND a.date_sk       = b.date_sk
 ),
+counting_years AS (
+  -- The years in which each Enterprise has an income statement of its own.
+  SELECT
+    canonical_cik,
+    EXTRACT(YEAR FROM ddate_parsed)    AS period_year,
+    LOGICAL_OR(revenue IS NOT NULL)    AS has_revenue
+  FROM combined
+  WHERE revenue IS NOT NULL OR net_income IS NOT NULL
+  GROUP BY canonical_cik, period_year
+),
+not_counted AS (
+  -- Periods already inside another filer's figures. A subsidiary or pass-through parent is
+  -- skipped only when its parent/target really has that year (and carries revenue whenever
+  -- the skipped row carries revenue), so a missing parent filing never removes revenue.
+  -- DISTINCT keeps one row per period, so the join below cannot fan out.
+  SELECT DISTINCT
+    c.canonical_cik,
+    c.ddate_parsed
+  FROM combined c
+  JOIN ${ref("sec_silver", "counted_elsewhere")} e
+    ON  c.canonical_cik = e.cik
+    AND c.ddate_parsed BETWEEN COALESCE(e.first_period_end, DATE '1900-01-01')
+                           AND COALESCE(e.last_period_end,  DATE '9999-12-31')
+  LEFT JOIN counting_years y
+    ON  y.canonical_cik = e.counted_in_cik
+    AND y.period_year   = EXTRACT(YEAR FROM c.ddate_parsed)
+  WHERE e.relation = 'REPEATED_PERIOD'
+     OR (y.canonical_cik IS NOT NULL AND (y.has_revenue OR c.revenue IS NULL))
+),
 row_scores AS (
   -- How much of an income statement and a balance sheet each row really holds. Counts are
   -- compared inside one calendar year below, so a stray footnote value cannot win.
   SELECT
     c.*,
+    (n.canonical_cik IS NULL) AS counts_in_market_total,
     (c.revenue IS NOT NULL OR c.net_income IS NOT NULL) AS has_income,
     (
       c.assets IS NOT NULL OR c.liabilities IS NOT NULL
@@ -185,17 +215,23 @@ row_scores AS (
     IF(c.liabilities IS NULL, 0, 1) + IF(c.equity IS NULL, 0, 1)
       + IF(c.cash IS NULL, 0, 1) AS balance_fields
   FROM combined c
+  LEFT JOIN not_counted n
+    ON  c.canonical_cik = n.canonical_cik
+    AND c.ddate_parsed  = n.ddate_parsed
 ),
 fiscal_year_rows AS (
   -- One income row and one balance row per Enterprise and calendar year, so yearly charts
   -- never add two periods. They can be different rows: after a blank-cheque merger the
   -- income statement may end 11-30 and the year-end balance sheet 12-31.
+  -- When a company has both a copied merger period and its own standalone period in the
+  -- same calendar year (Magnera 2023, Ayala 2022), prefer the counted standalone row.
   SELECT
     r.*,
     r.has_income AND ROW_NUMBER() OVER (
       PARTITION BY r.canonical_cik, EXTRACT(YEAR FROM r.ddate_parsed)
       ORDER BY
         IF(r.has_income, 0, 1),
+        IF(r.counts_in_market_total, 0, 1),
         r.income_fields DESC,
         IF(r.revenue IS NOT NULL AND r.net_income IS NOT NULL, 0, 1),
         IF(r.revenue IS NOT NULL, 0, 1),
@@ -208,6 +244,7 @@ fiscal_year_rows AS (
       ORDER BY
         IF(r.has_balance, 0, 1),
         IF(r.has_income, 0, 1),
+        IF(r.counts_in_market_total, 0, 1),
         r.balance_fields DESC,
         r.ddate_parsed DESC
     ) = 1 AS is_fy_balance_row
@@ -307,6 +344,10 @@ SELECT
   c.is_fy_income_row,
   c.is_fy_balance_row,
   (c.ddate_parsed = s.scorecard_date)                    AS is_latest_scorecard_fy,
+
+  -- FALSE when this period is already inside another filer's figures. Market totals filter on it;
+  -- single-company pages must not.
+  c.counts_in_market_total,
 
   -- Additive USD flow measures (prefer SUM()/SUM() in Looker Studio calculated ratios)
   c.revenue,
