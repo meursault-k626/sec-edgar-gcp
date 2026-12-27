@@ -51,7 +51,9 @@ stitched AS (
   -- The comparison period must have ended 350-380 days earlier; otherwise growth is NULL.
   SELECT
     d.*,
-    IF(LAST_VALUE(d.revenue IGNORE NULLS) OVER year_ago > 0,
+    -- Also NULL where revenue_source changed (see sec_gold.fact_financials).
+    IF(LAST_VALUE(d.revenue IGNORE NULLS) OVER year_ago > 0
+         AND LAST_VALUE(d.revenue_source IGNORE NULLS) OVER year_ago = d.revenue_source,
        SAFE_DIVIDE(d.revenue, LAST_VALUE(d.revenue IGNORE NULLS) OVER year_ago) - 1,
        NULL) AS enterprise_yoy_revenue_growth
   FROM deduped d
@@ -65,7 +67,7 @@ SELECT
   c.company_sk,
   d.date_sk,
   g.ddate_parsed,
-  g.revenue, g.net_income, g.operating_income, g.pretax_income, g.income_tax_expense,
+  g.revenue, g.revenue_source, g.net_income, g.operating_income, g.pretax_income, g.income_tax_expense,
   g.sga_expense, g.operating_expenses, g.gross_profit, g.interest_expense,
   g.operating_cash_flow, g.financing_cash_flow, g.investing_cash_flow,
   g.capex, g.sbc_expense, g.depreciation_amort,

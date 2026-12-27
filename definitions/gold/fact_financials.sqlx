@@ -136,17 +136,106 @@ total_equity AS (
     ORDER BY filed_date DESC, adsh DESC, tag_priority ASC
   ) = 1
 ),
+fallback_facts AS (
+  -- Tags that are NOT in metric_map, read only to fill a NULL (or a fee-only bank revenue) here
+  -- in Gold. Keeping them out of metric_map stops them replacing a good value and keeps them out
+  -- of fact_metric_long, fact_metric_latest and the restatement tracker.
+  SELECT
+    f.cik, f.ddate_parsed, f.adsh, f.filed_date, f.tag, f.version, f.uom, f.value_source, f.value,
+    fm.metric, fm.fallback_priority, d.sic
+  FROM ${ref("sec_silver", "financial_facts")} f
+  JOIN ${ref("sec_gold", "fallback_metric_map")} fm USING (tag)
+  LEFT JOIN ${ref("sec_gold", "dim_company")} d ON f.cik = d.cik
+  WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND f.value_source IN ('AS_FILED', 'FX_DERIVED')
+    AND f.qtrs = IF(fm.metric = 'equity', 0, 4)
+),
+fallback_per_filing AS (
+  -- One value per filing and tag (dual-currency filings: USD first).
+  SELECT * FROM fallback_facts
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY cik, ddate_parsed, adsh, metric, tag
+    ORDER BY IF(uom = 'USD', 0, IF(value_source = 'AS_FILED', 1, 2)), version DESC, uom
+  ) = 1
+),
+capex_lines AS (
+  -- A filing with two or more capex lines splits the total between them, so none is a total.
+  SELECT adsh, ddate_parsed, COUNT(DISTINCT tag) AS n_lines
+  FROM ${ref("sec_silver", "financial_facts")}
+  WHERE form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND value_source IN ('AS_FILED', 'FX_DERIVED')
+    AND qtrs = 4
+    AND value != 0
+    AND REGEXP_CONTAINS(tag, r'^(?:Payments?(?:ToAcquire|ForPurchaseOf)Vessels|PaymentsToAcquire(?:RevenueEarning|SpecialtyRental|Productive|Other(?:Productive|Property|RealEstate)|Property|Machinery|Buildings|Equipment|OilAnd|Land|RealEstate|Commercial|Residential|Mining|WaterAnd|Furniture)|PaymentsFor(?:CapitalImp|Flight|ConstructionIn|TenantImp)|PaymentsTo(?:ExploreAnd|DevelopRealEstate|AcquireAndDevelop)|PurchaseOf(?:PropertyPlant|EquipmentLeased))')
+  GROUP BY adsh, ddate_parsed
+),
+fallback_ranked AS (
+  SELECT fb.*
+  FROM fallback_per_filing fb
+  LEFT JOIN capex_lines cl USING (adsh, ddate_parsed)
+  -- Zero or negative is no total: discount accretion filed as depreciation at funds, investment
+  -- losses filed as revenue.
+  WHERE (fb.metric = 'equity' OR fb.value > 0)
+    AND CASE
+    WHEN fb.metric IN ('bank_nii', 'bank_nonii')     THEN FALSE            -- handled in bank_sum
+    WHEN fb.metric = 'capex'                         THEN cl.n_lines = 1
+                                                          AND COALESCE(fb.sic, -1) NOT BETWEEN 6000 AND 6299
+    ELSE TRUE
+  END
+  -- Fixed tag order first, then the latest filing, so the result does not depend on how
+  -- `latest` ranks filed_date against tag_priority.
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY fb.cik, fb.ddate_parsed, fb.metric
+    ORDER BY fb.fallback_priority, fb.filed_date DESC, fb.adsh DESC
+  ) = 1
+),
+fallback_pivoted AS (
+  SELECT
+    cik, ddate_parsed,
+    MAX(IF(metric = 'revenue',            value, NULL)) AS revenue_fb,
+    MAX(IF(metric = 'revenue',            tag,   NULL)) AS revenue_fb_tag,
+    MAX(IF(metric = 'capex',              value, NULL)) AS capex_fb,
+    MAX(IF(metric = 'depreciation_amort', value, NULL)) AS depreciation_amort_fb,
+    MAX(IF(metric = 'equity',             value, NULL)) AS equity_fb
+  FROM fallback_ranked
+  GROUP BY cik, ddate_parsed
+),
+bank_sum AS (
+  -- Net interest income + noninterest income, both from the same filing (latest one with both).
+  SELECT
+    cik, ddate_parsed,
+    ARRAY_AGG(IF(metric = 'bank_nii', value, NULL) IGNORE NULLS ORDER BY fallback_priority LIMIT 1)[SAFE_OFFSET(0)]
+      + MAX(IF(metric = 'bank_nonii', value, NULL)) AS bank_revenue
+  FROM fallback_per_filing
+  WHERE metric IN ('bank_nii', 'bank_nonii')
+  GROUP BY cik, ddate_parsed, adsh, filed_date
+  HAVING bank_revenue IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY cik, ddate_parsed ORDER BY filed_date DESC, adsh DESC
+  ) = 1
+),
+claims AS (
+  -- Health and other insurers report claims outside cost of revenue.
+  SELECT DISTINCT cik, ddate_parsed
+  FROM ${ref("sec_silver", "financial_facts")}
+  WHERE tag = 'PolicyholderBenefitsAndClaimsIncurredNet'
+    AND form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND value_source IN ('AS_FILED', 'FX_DERIVED')
+    AND qtrs = 4
+    AND value != 0
+),
 pivoted AS (
   SELECT
     cik,
     ddate_parsed,
-    MAX(IF(metric = 'revenue',             value, NULL)) AS revenue,
+    MAX(IF(metric = 'revenue',             value, NULL)) AS revenue_filed,
+    MAX(IF(metric = 'revenue',             tag,   NULL)) AS revenue_filed_tag,
     MAX(IF(metric = 'net_income',          value, NULL)) AS net_income,
     MAX(IF(metric = 'operating_income',    value, NULL)) AS operating_income,
     MAX(IF(metric = 'assets',              value, NULL)) AS assets,
     MAX(IF(metric = 'liabilities',         value, NULL)) AS liabilities_filed,
     MAX(IF(metric = 'liab_and_equity',     value, NULL)) AS liab_and_equity,
-    MAX(IF(metric = 'equity',              value, NULL)) AS equity,
+    MAX(IF(metric = 'equity',              value, NULL)) AS equity_filed,
     MAX(IF(metric = 'cash',                value, NULL)) AS cash,
     MAX(IF(metric = 'operating_cash_flow', value, NULL)) AS operating_cash_flow,
     MAX(IF(metric = 'financing_cash_flow', value, NULL)) AS financing_cash_flow,
@@ -160,9 +249,9 @@ pivoted AS (
     MAX(IF(metric = 'operating_expenses',  value, NULL)) AS operating_expenses,
     MAX(IF(metric = 'cost_of_revenue',     value, NULL)) AS cost_of_revenue,
     MAX(IF(metric = 'gross_profit',        value, NULL)) AS gross_profit_filed,
-    MAX(IF(metric = 'capex',               value, NULL)) AS capex,
+    MAX(IF(metric = 'capex',               value, NULL)) AS capex_filed,
     MAX(IF(metric = 'sbc_expense',         value, NULL)) AS sbc_expense,
-    MAX(IF(metric = 'depreciation_amort',  value, NULL)) AS depreciation_amort,
+    MAX(IF(metric = 'depreciation_amort',  value, NULL)) AS depreciation_amort_filed,
     MAX(IF(metric = 'interest_expense',    value, NULL)) AS interest_expense,
     MAX(IF(metric = 'ppe_net',             value, NULL)) AS ppe_net,
     MAX(IF(metric = 'eps_basic',           value, NULL)) AS eps_basic,
@@ -174,21 +263,62 @@ pivoted AS (
   FROM latest
   GROUP BY cik, ddate_parsed
 ),
+revenue_choice AS (
+  -- First matching rule wins. LIKE 'RevenueFromContract%' covers the three contract-revenue tags
+  -- in metric_map; at a bank or lender they hold fee income only, without net interest income.
+  SELECT
+    p.*,
+    fb.* EXCEPT (cik, ddate_parsed),
+    b.bank_revenue,
+    c.cik IS NOT NULL AS has_claims,
+    CASE
+      WHEN d.sic BETWEEN 6000 AND 6299
+       AND p.revenue_filed_tag LIKE 'RevenueFromContract%'
+       AND fb.revenue_fb_tag IN ('RevenuesNetOfInterestExpense', 'RevenueAndOperatingIncome')
+       AND fb.revenue_fb > 0
+       AND fb.revenue_fb > 1.01 * p.revenue_filed                   THEN 'FALLBACK_TAG'
+      WHEN d.sic BETWEEN 6000 AND 6299
+       AND p.revenue_filed_tag LIKE 'RevenueFromContract%'
+       AND b.bank_revenue > 0
+       AND b.bank_revenue > 1.01 * p.revenue_filed                  THEN 'DERIVED_BANK'
+      WHEN p.revenue_filed IS NOT NULL                              THEN 'AS_FILED'
+      WHEN fb.revenue_fb IS NOT NULL                                THEN 'FALLBACK_TAG'
+      WHEN b.bank_revenue > 0                                       THEN 'DERIVED_BANK'
+    END AS revenue_source
+  FROM pivoted p
+  LEFT JOIN fallback_pivoted fb USING (cik, ddate_parsed)
+  LEFT JOIN bank_sum         b  USING (cik, ddate_parsed)
+  LEFT JOIN claims           c  USING (cik, ddate_parsed)
+  LEFT JOIN ${ref("sec_gold", "dim_company")} d ON p.cik = d.cik
+),
 imputed AS (
   SELECT
     *,
+    CASE revenue_source
+      WHEN 'AS_FILED'       THEN revenue_filed
+      WHEN 'FALLBACK_TAG'   THEN revenue_fb
+      WHEN 'DERIVED_BANK'   THEN bank_revenue
+    END                                                                    AS revenue,
+    COALESCE(capex_filed, capex_fb)                                        AS capex,
+    COALESCE(depreciation_amort_filed, depreciation_amort_fb)              AS depreciation_amort,
+    COALESCE(equity_filed, equity_fb)                                      AS equity,
     CASE
       WHEN liabilities_filed IS NOT NULL                     THEN 'AS_FILED'
-      WHEN liab_and_equity IS NOT NULL AND equity IS NOT NULL THEN 'IMPUTED_LSE_MINUS_EQUITY'
-      WHEN assets IS NOT NULL AND equity IS NOT NULL          THEN 'IMPUTED_ASSETS_MINUS_EQUITY'
+      WHEN liab_and_equity IS NOT NULL AND equity_filed IS NOT NULL THEN 'IMPUTED_LSE_MINUS_EQUITY'
+      WHEN assets IS NOT NULL AND equity_filed IS NOT NULL THEN 'IMPUTED_ASSETS_MINUS_EQUITY'
     END AS liabilities_source,
     COALESCE(
       liabilities_filed,
-      liab_and_equity - COALESCE(equity_incl_nci, equity),
-      assets          - COALESCE(equity_incl_nci, equity)
+      liab_and_equity - COALESCE(equity_incl_nci, equity_filed),
+      assets          - COALESCE(equity_incl_nci, equity_filed)
     )                                                                      AS liabilities,
-    COALESCE(gross_profit_filed, revenue - cost_of_revenue)                AS gross_profit
-  FROM pivoted
+    -- Derive gross profit only from a filed revenue, and never where the filer reports claims:
+    -- claims sit outside cost_of_revenue, so revenue - cost_of_revenue would be far too high.
+    COALESCE(
+      gross_profit_filed,
+      IF(revenue_source = 'AS_FILED' AND NOT has_claims, revenue_filed - cost_of_revenue, NULL)
+    )                                                                      AS gross_profit
+  FROM revenue_choice
   LEFT JOIN total_equity USING (cik, ddate_parsed)
 ),
 monetary_backed AS (
@@ -207,7 +337,7 @@ monetary_backed AS (
 )
 SELECT
   cik, ddate_parsed,
-  revenue, net_income, operating_income, assets, liabilities, liabilities_source,
+  revenue, revenue_source, net_income, operating_income, assets, liabilities, liabilities_source,
   equity, cash, operating_cash_flow, financing_cash_flow, investing_cash_flow,
   current_assets, current_liabilities, retained_earnings, sga_expense, pretax_income,
   income_tax_expense, operating_expenses, gross_profit, capex, sbc_expense,
@@ -233,7 +363,9 @@ SELECT
      operating_cash_flow - capex, NULL)                                 AS free_cash_flow,
   -- Compared with the period that ended 350-380 days earlier, not with the previous row:
   -- a changed fiscal year-end can put the previous row only 90 days back. NULL if none.
-  IF(LAST_VALUE(revenue IGNORE NULLS) OVER year_ago > 0,
+  -- Also NULL where revenue_source changed: that is a new definition, not growth.
+  IF(LAST_VALUE(revenue IGNORE NULLS) OVER year_ago > 0
+       AND LAST_VALUE(revenue_source IGNORE NULLS) OVER year_ago = revenue_source,
      SAFE_DIVIDE(revenue, LAST_VALUE(revenue IGNORE NULLS) OVER year_ago) - 1,
      NULL)                                                              AS yoy_revenue_growth
 FROM monetary_backed

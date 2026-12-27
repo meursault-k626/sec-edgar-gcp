@@ -1,0 +1,26 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Fallback tags stay out of metric_map, and revenue_source is set exactly when revenue is."
+}
+
+-- (a) A tag in both maps would let a fallback value compete as a primary value.
+SELECT 'tag_in_both_maps' AS check_name, tag AS key_val
+FROM ${ref("sec_gold", "fallback_metric_map")}
+JOIN ${ref("sec_gold", "metric_map")} USING (tag)
+
+UNION ALL
+
+-- (b) A tag listed twice would double rows.
+SELECT 'duplicate_fallback_tag', tag
+FROM ${ref("sec_gold", "fallback_metric_map")}
+GROUP BY tag
+HAVING COUNT(*) > 1
+
+UNION ALL
+
+-- (c) revenue and revenue_source are set together, with a known value.
+SELECT 'bad_revenue_source', CONCAT(CAST(cik AS STRING), '|', CAST(ddate_parsed AS STRING))
+FROM ${ref("sec_gold", "fact_financials")}
+WHERE (revenue IS NULL) != (revenue_source IS NULL)
+   OR revenue_source NOT IN ('AS_FILED', 'FALLBACK_TAG', 'DERIVED_BANK')

@@ -1,0 +1,34 @@
+config {
+  type: "view",
+  schema: "sec_gold",
+  description: "Tags used by sec_gold.fact_financials only when the mapped tag is NULL (or holds only fee income at a bank). Never joined by sec_star."
+}
+
+-- Left out on purpose, because they often hold only part of revenue: InsuranceRevenue (no
+-- investment income), RevenueFromSaleOfGoods (no services or licences) and
+-- OperatingLeaseLeaseIncome (a side line at lenders).
+SELECT metric, tag, fallback_priority FROM UNNEST([
+  STRUCT('revenue' AS metric, 'RevenuesNetOfInterestExpense' AS tag, 1 AS fallback_priority),
+  ('revenue', 'RegulatedAndUnregulatedOperatingRevenue', 2),
+  ('revenue', 'RegulatedOperatingRevenue', 3),
+  ('revenue', 'RevenueAndOperatingIncome', 4),
+  ('revenue', 'RevenueFromRenderingOfTelecommunicationServices', 5),
+  ('revenue', 'RevenueNotFromContractWithCustomer', 6),
+  ('revenue', 'NetFinancingAndOtherRevenues', 7),
+  ('bank_nii', 'InterestIncomeExpenseNet', 1),
+  ('bank_nii', 'InterestRevenueExpenseNet', 2),
+  ('bank_nonii', 'NoninterestIncome', 1),
+  ('capex', 'PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets', 1),
+  ('capex', 'PurchaseOfPropertyPlantAndEquipmentAndIntangibleAssets', 2),
+  ('capex', 'PaymentsToAcquireLandUseRightsPropertyAndEquipment', 3),
+  ('capex', 'PaymentsToAcquireOtherPropertyPlantAndEquipment', 4),
+  ('capex', 'PaymentsToAcquireMachineryAndEquipment', 5),
+  ('depreciation_amort', 'DepreciationAmortizationAndAccretionNet', 1),
+  ('depreciation_amort', 'UtilitiesOperatingExpenseDepreciationAndAmortization', 2),
+  ('depreciation_amort', 'AdjustmentsForDepreciationAndAmortisationExpenseAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss', 3),
+  ('equity', 'PartnersCapital', 1),
+  ('equity', 'MembersEquity', 2),
+  ('equity', 'PartnersCapitalIncludingPortionAttributableToNoncontrollingInterest', 3),
+  ('equity', 'LimitedLiabilityCompanyLlcMembersEquityIncludingPortionAttributableToNoncontrollingInterest', 4),
+  ('equity', 'AssetsNet', 5)
+])
