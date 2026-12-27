@@ -1,0 +1,80 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "No two enterprises that both count in market totals may report the same figures for the same period, and counted_elsewhere must point at real enterprises."
+}
+
+-- (a) Same revenue and net income, or same net income and assets when a revenue is missing,
+--     or same positive revenue and positive assets even when net income differs or is zero
+--     (catches unflagged pass-through parents and UPREIT co-registrants).
+--     A row here means: add a link to company_entity_map, add a row to counted_elsewhere,
+--     or, if two unrelated companies really match, add the pair to `exceptions`.
+WITH exceptions AS (
+  SELECT cik_a, cik_b
+  FROM UNNEST([
+    -- Cantor Equity Partners V and IV: sister shells with the same formation costs in 2024.
+    STRUCT(2034266 AS cik_a, 2034267 AS cik_b)
+  ])
+),
+counted AS (
+  SELECT canonical_cik, ddate_parsed, revenue, net_income, assets
+  FROM ${ref("sec_mart", "mart_enterprise_annual")}
+  WHERE counts_in_market_total
+),
+counted_nonzero_ni AS (
+  SELECT canonical_cik, ddate_parsed, revenue, net_income, assets
+  FROM counted
+  WHERE net_income != 0
+),
+counted_rev_and_assets AS (
+  SELECT canonical_cik, ddate_parsed, revenue, assets
+  FROM counted
+  WHERE revenue > 0 AND assets > 0
+),
+enterprises AS (
+  SELECT DISTINCT canonical_cik FROM ${ref("sec_mart", "mart_enterprise_annual")}
+)
+SELECT
+  'identical_figures' AS check_name,
+  CONCAT(CAST(a.canonical_cik AS STRING), '|', CAST(b.canonical_cik AS STRING), '|', CAST(a.ddate_parsed AS STRING)) AS offending_key
+FROM counted_nonzero_ni a
+JOIN counted_nonzero_ni b
+  ON  a.ddate_parsed  = b.ddate_parsed
+  AND a.net_income    = b.net_income
+  AND a.canonical_cik < b.canonical_cik
+LEFT JOIN exceptions x
+  ON  a.canonical_cik = x.cik_a
+  AND b.canonical_cik = x.cik_b
+WHERE x.cik_a IS NULL
+  AND (
+    (a.revenue > 0 AND a.revenue = b.revenue)
+    OR ((a.revenue IS NULL OR b.revenue IS NULL) AND a.assets > 0 AND a.assets = b.assets)
+  )
+
+UNION ALL
+
+-- (b) Same positive revenue and positive assets regardless of net income.
+SELECT
+  'identical_revenue_and_assets' AS check_name,
+  CONCAT(CAST(a.canonical_cik AS STRING), '|', CAST(b.canonical_cik AS STRING), '|', CAST(a.ddate_parsed AS STRING)) AS offending_key
+FROM counted_rev_and_assets a
+JOIN counted_rev_and_assets b
+  ON  a.ddate_parsed  = b.ddate_parsed
+  AND a.revenue       = b.revenue
+  AND a.assets        = b.assets
+  AND a.canonical_cik < b.canonical_cik
+LEFT JOIN exceptions x
+  ON  a.canonical_cik = x.cik_a
+  AND b.canonical_cik = x.cik_b
+WHERE x.cik_a IS NULL
+
+UNION ALL
+
+-- (c) A CIK that is not a canonical enterprise in the mart does nothing, silently.
+SELECT
+  'unknown_or_linked_cik' AS check_name,
+  CONCAT(CAST(e.cik AS STRING), '|', CAST(e.counted_in_cik AS STRING)) AS offending_key
+FROM ${ref("sec_silver", "counted_elsewhere")} e
+LEFT JOIN enterprises s ON s.canonical_cik = e.cik
+LEFT JOIN enterprises p ON p.canonical_cik = e.counted_in_cik
+WHERE s.canonical_cik IS NULL OR p.canonical_cik IS NULL OR e.cik = e.counted_in_cik
