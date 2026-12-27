@@ -9,10 +9,25 @@ config {
 -- view restricts to the Canonical Filer so a dashboard count of companies does not
 -- double-count a reorganized Enterprise. canonical_cik is exposed so callers can join
 -- back to the full Filer-grain dimension.
+-- country_hq: sub.txt leaves the business country empty on many filings. Use the latest value any
+-- filing of the Enterprise carried (the Canonical Filer first), then the curated override.
+WITH known_country AS (
+  SELECT
+    canonical_cik,
+    ARRAY_AGG(country_hq ORDER BY cik = canonical_cik DESC, valid_from DESC, cik LIMIT 1)[OFFSET(0)] AS country_hq
+  FROM ${ref("sec_star", "dim_company_scd2")}
+  WHERE country_hq IS NOT NULL
+  GROUP BY canonical_cik
+)
 SELECT
-  company_sk, cik, canonical_cik, entity_role,
-  company_name, sic, sector, industry,
-  country_hq, state_hq, afs, valid_from
-FROM ${ref("sec_star", "dim_company_scd2")}
-WHERE is_current = TRUE
-  AND cik = canonical_cik
+  c.company_sk, c.cik, c.canonical_cik, c.entity_role,
+  c.company_name, c.sic, c.sector, c.industry,
+  COALESCE(c.country_hq, k.country_hq, o.country_hq) AS country_hq,
+  c.state_hq, c.afs, c.valid_from
+FROM ${ref("sec_star", "dim_company_scd2")} c
+LEFT JOIN known_country k
+  ON c.canonical_cik = k.canonical_cik
+LEFT JOIN ${ref("sec_silver", "country_overrides")} o
+  ON c.canonical_cik = o.cik
+WHERE c.is_current = TRUE
+  AND c.cik = c.canonical_cik

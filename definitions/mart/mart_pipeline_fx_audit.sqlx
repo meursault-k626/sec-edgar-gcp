@@ -19,7 +19,7 @@ WITH pre_agg AS (
     COALESCE(f.fx_rate_quality, 'NONE')        AS fx_rate_quality,
     f.is_latest_for_period,
     COUNT(*)                                   AS fact_count,
-    COUNTIF(f.version_count >= 2)              AS restated_fact_count,
+    COUNTIF(f.is_value_restated)               AS restated_fact_count,
     SUM(
       IF(f.value_source IN ('AS_FILED', 'FX_DERIVED'), f.value_usd, NULL)
     )                                          AS raw_sum_value_usd

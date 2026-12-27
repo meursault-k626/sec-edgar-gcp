@@ -115,6 +115,27 @@ chosen_filing AS (
     ) AS adsh
   FROM tag_candidates c
   LEFT JOIN same_filing_value s USING (cik, ddate_parsed, metric, qtrs)
+),
+one_value_per_filing_and_tag AS (
+  -- Every tag is kept here (not only the winner above), so a figure is compared with itself.
+  -- Per-share facts are never FX-converted, so keep one row per currency per filing as well.
+  SELECT cik, ddate_parsed, metric, qtrs, source_tag, uom, value_source, value
+  FROM long_facts
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY adsh, ddate_parsed, metric, qtrs, source_tag,
+                 IF(metric IN ('eps_basic', 'eps_diluted'), uom, '')
+    ORDER BY CASE WHEN uom = 'USD' THEN 0 WHEN value_source = 'AS_FILED' THEN 1 ELSE 2 END, version DESC, uom
+  ) = 1
+),
+restated AS (
+  -- Restated = the same company, period, duration and tag carries values that differ by more than
+  -- 0.1% (rounding) across filings. A currency or conversion change is not a restatement, so
+  -- per-share facts (which stay in filed currency) are grouped by uom as well.
+  SELECT DISTINCT cik, ddate_parsed, metric, qtrs
+  FROM one_value_per_filing_and_tag
+  GROUP BY cik, ddate_parsed, metric, qtrs, source_tag, value_source,
+           IF(metric IN ('eps_basic', 'eps_diluted'), uom, '')
+  HAVING MAX(value) - MIN(value) > 0.001 * GREATEST(ABS(MAX(value)), ABS(MIN(value)))
 )
 SELECT
   ROW_NUMBER() OVER (ORDER BY l.cik, l.ddate_parsed, l.metric, l.qtrs, l.adsh) AS metric_fact_sk,
@@ -129,8 +150,11 @@ SELECT
   l.value_source,
   l.fx_rate_quality,
   l.adsh = cf.adsh AS is_latest_for_period,
-  COUNT(*) OVER (PARTITION BY l.cik, l.ddate_parsed, l.metric, l.qtrs) AS version_count
+  COUNT(*) OVER (PARTITION BY l.cik, l.ddate_parsed, l.metric, l.qtrs) AS version_count,
+  r.cik IS NOT NULL AS is_value_restated
 FROM deduped_per_filing l
+LEFT JOIN restated r
+  ON  l.cik = r.cik AND l.ddate_parsed = r.ddate_parsed AND l.metric = r.metric AND l.qtrs = r.qtrs
 JOIN chosen_filing cf
   ON  l.cik          = cf.cik
   AND l.ddate_parsed = cf.ddate_parsed

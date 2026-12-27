@@ -28,6 +28,7 @@ WITH annual_monetary_versions AS (
     fl.filed_date,
     fl.adsh,
     fl.form,
+    f.source_tag,
     f.value_usd,
     f.value_source
   FROM ${ref("sec_star", "fact_metric_long")} f
@@ -46,8 +47,9 @@ WITH annual_monetary_versions AS (
     AND fl.form_base IN ('10-K', '20-F', '40-F', '10-KT')
     AND f.qtrs = IF(m.statement = 'BS', 0, 4)
 ),
-first_and_latest AS (
+per_tag AS (
   SELECT
+    source_tag,
     cik,
     ANY_VALUE(canonical_cik) AS canonical_cik,
     ANY_VALUE(company_name)  AS company_name,
@@ -69,8 +71,17 @@ first_and_latest AS (
       LIMIT 1
     )[OFFSET(0)]             AS latest_obs
   FROM annual_monetary_versions
-  GROUP BY cik, ddate_parsed, statement, metric, qtrs
-  HAVING COUNT(*) >= 2
+  GROUP BY cik, ddate_parsed, statement, metric, qtrs, source_tag
+),
+first_and_latest AS (
+  -- One row per company, period and metric: the tag the most recent filing uses, compared only
+  -- with earlier filings of that same tag. Choose the tag first, then require two filings.
+  SELECT *
+  FROM per_tag
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY cik, ddate_parsed, metric, qtrs
+    ORDER BY latest_obs.filed_date DESC, latest_obs.adsh DESC, source_tag
+  ) = 1
 )
 SELECT
   cik,
@@ -83,6 +94,7 @@ SELECT
   statement,
   metric,
   qtrs,
+  source_tag,
   filing_versions,
   first_obs.filed_date                                                AS first_filed_date,
   first_obs.form                                                      AS first_form,
@@ -105,4 +117,5 @@ SELECT
   )                                                                   AS revision_pct,
   IF(latest_obs.value_usd > first_obs.value_usd, 'UPWARD', 'DOWNWARD') AS revision_direction
 FROM first_and_latest
-WHERE ABS(latest_obs.value_usd - first_obs.value_usd) > 0
+WHERE filing_versions >= 2
+  AND ABS(latest_obs.value_usd - first_obs.value_usd) > 0

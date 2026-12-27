@@ -12,22 +12,29 @@ WITH facts AS (
   SELECT
     n.adsh, n.tag, n.version, n.ddate, n.qtrs, n.uom, n.value, n.footnote,
     PARSE_DATE('%Y%m%d', n.ddate) AS ddate_parsed,
-    f.cik, f.form_base, f.filed_date
+    f.cik, f.form_base, f.filed_date,
+    -- Curated filer-error correction (reference/value_scale_overrides). NULL = no correction.
+    CAST(o.right_value AS BIGNUMERIC) AS value_corrected,
+    o.adsh IS NOT NULL                AS is_value_corrected
   FROM ${ref("sec_bronze", "num")} n
   JOIN ${ref("sec_silver", "filings_clean")} f USING (adsh)
   JOIN ${ref("sec_silver", "tag_dedup")}     t USING (tag, version)
+  LEFT JOIN ${ref("sec_silver", "value_scale_overrides")} o
+    ON  o.adsh = n.adsh AND o.tag = n.tag AND o.ddate = n.ddate AND o.qtrs = n.qtrs AND o.uom = n.uom
+    AND ABS(CAST(n.value AS FLOAT64) - o.filed_value) <= 1e-9 * ABS(o.filed_value)
   WHERE n.is_consolidated                       -- segments IS NULL AND coreg IS NULL
+    AND NOT (o.adsh IS NOT NULL AND o.right_value IS NULL)   -- listed as "drop this fact"
     AND t.datatype = 'monetary'
     AND REGEXP_CONTAINS(n.uom, r'^[A-Z]{3}$')   -- 3-letter currency code, not a unit string
 )
 SELECT
-  f.* EXCEPT (value),
+  f.* EXCEPT (value, value_corrected, is_value_corrected),
   -- USD settlement variants USN (next-day funds) and USS (same-day funds) are 1:1 USD.
   -- Unconverted currencies stay NULL in `value` so downstream USD tables can never mix
   -- currencies; the native as-filed amount is always preserved in `value_raw`.
   CASE
-    WHEN f.uom IN ('USD', 'USN', 'USS') THEN f.value
-    WHEN r.rate IS NOT NULL             THEN SAFE_DIVIDE(f.value, r.rate)
+    WHEN f.uom IN ('USD', 'USN', 'USS') THEN COALESCE(f.value_corrected, f.value)
+    WHEN r.rate IS NOT NULL             THEN SAFE_DIVIDE(COALESCE(f.value_corrected, f.value), r.rate)
     ELSE CAST(NULL AS FLOAT64)
   END AS value,
   f.value AS value_raw,
@@ -37,7 +44,8 @@ SELECT
     WHEN f.uom IN ('XRP','ETC','XUA','BTC') THEN 'NOT_A_CURRENCY'
     ELSE 'NO_FX_SERIES'
   END AS value_source,
-  r.fx_rate_quality
+  r.fx_rate_quality,
+  f.is_value_corrected            -- TRUE: `value` is corrected, `value_raw` is still as filed
 FROM facts f
 LEFT JOIN ${ref("sec_bronze", "fx_rates")} r
   ON f.uom = r.uom
