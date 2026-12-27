@@ -29,6 +29,7 @@ WITH annual_with_enterprise AS (
     f.date_sk,
     f.ddate_parsed,
     f.revenue,
+    f.revenue_source,
     f.net_income,
     f.operating_income,
     f.pretax_income,
@@ -114,6 +115,7 @@ combined AS (
 
     -- Income statement & cash flow (annual flow, qtrs = 4)
     a.revenue,
+    a.revenue_source,
     a.net_income,
     a.operating_income,
     a.pretax_income,
@@ -310,6 +312,7 @@ SELECT
 
   -- Additive USD flow measures (prefer SUM()/SUM() in Looker Studio calculated ratios)
   c.revenue,
+  c.revenue_source,
   c.net_income,
   c.operating_income,
   c.pretax_income,

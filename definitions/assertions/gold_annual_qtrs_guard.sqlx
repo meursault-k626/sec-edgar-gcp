@@ -1,7 +1,7 @@
 config {
   type: "assertion",
   schema: "sec_quarantine",
-  description: "Asserts every non-null direct measure in sec_gold.fact_financials is backed by an annual-form USD-normalized Silver fact with strict duration (qtrs = 0 for instant balance-sheet metrics, qtrs = 4 for annual flow metrics)."
+  description: "Asserts every non-null direct measure in sec_gold.fact_financials is backed by an annual-form USD-normalized Silver fact (mapped tag, fallback tag, or recomputed bank sum, matching revenue_source) with strict duration (qtrs = 0 for instant balance-sheet metrics, qtrs = 4 for annual flow metrics)."
 }
 
 -- gold_annual_grain checks GROUP BY cik, ddate_parsed HAVING COUNT(*) > 1, which is
@@ -43,6 +43,35 @@ WITH valid_silver_support AS (
   WHERE s.form_base IN ('10-K', '20-F', '40-F', '10-KT')
     AND s.qtrs IN (0, 4)
     AND s.qtrs = IF(m.metric = 'shares_outstanding', 0, 4)
+
+  UNION ALL
+
+  -- Fallback tags. A revenue value may use one only when its revenue_source says so (see below).
+  SELECT f.cik, f.ddate_parsed,
+         IF(fm.metric = 'revenue', 'revenue:FALLBACK_TAG', fm.metric) AS metric,
+         CAST(f.value AS FLOAT64) AS value_f64
+  FROM ${ref("sec_silver", "financial_facts")} f
+  JOIN ${ref("sec_gold", "fallback_metric_map")} fm USING (tag)
+  WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND f.value_source IN ('AS_FILED', 'FX_DERIVED')
+    AND f.qtrs = IF(fm.metric = 'equity', 0, 4)
+    AND fm.metric NOT IN ('bank_nii', 'bank_nonii')
+
+  UNION ALL
+
+  -- Calculated bank revenue: recompute the sum inside each filing.
+  SELECT n.cik, n.ddate_parsed, 'revenue:DERIVED_BANK' AS metric,
+         CAST(n.value + i.value AS FLOAT64) AS value_f64
+  FROM ${ref("sec_silver", "financial_facts")} n
+  JOIN ${ref("sec_silver", "financial_facts")} i
+    ON  i.adsh = n.adsh AND i.cik = n.cik AND i.ddate_parsed = n.ddate_parsed
+    AND i.qtrs = n.qtrs
+  WHERE n.tag IN ('InterestIncomeExpenseNet', 'InterestRevenueExpenseNet')
+    AND i.tag = 'NoninterestIncome'
+    AND n.qtrs = 4
+    AND n.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND n.value_source IN ('AS_FILED', 'FX_DERIVED')
+    AND i.value_source IN ('AS_FILED', 'FX_DERIVED')
 ),
 gold_direct_cells AS (
   SELECT
@@ -64,7 +93,10 @@ gold_direct_cells AS (
     ('ppe_net',             0, g.ppe_net),
     ('shares_outstanding',  0, g.shares_outstanding),
     -- 18 direct Flow (Income Statement & Cash Flow) measures -> expected qtrs = 4
-    ('revenue',             4, g.revenue),
+    -- A revenue without a revenue_source gets the name 'revenue:MISSING_SOURCE', which has no
+    -- support, so it fails.
+    (IF(g.revenue_source = 'AS_FILED', 'revenue',
+        CONCAT('revenue:', COALESCE(g.revenue_source, 'MISSING_SOURCE'))), 4, g.revenue),
     ('net_income',          4, g.net_income),
     ('operating_income',    4, g.operating_income),
     ('operating_cash_flow', 4, g.operating_cash_flow),
