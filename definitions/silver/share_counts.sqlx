@@ -11,10 +11,15 @@ config {
 SELECT
   n.adsh, n.tag, n.version, n.ddate, n.qtrs,
   PARSE_DATE('%Y%m%d', n.ddate) AS ddate_parsed,
-  n.value,
+  COALESCE(CAST(o.right_value AS BIGNUMERIC), n.value) AS value,
+  o.adsh IS NOT NULL AS is_value_corrected,
   f.cik, f.form_base, f.filed_date
 FROM ${ref("sec_bronze", "num")} n
 JOIN ${ref("sec_silver", "filings_clean")} f USING (adsh)
 JOIN ${ref("sec_silver", "tag_dedup")}     t USING (tag, version)
+LEFT JOIN ${ref("sec_silver", "value_scale_overrides")} o
+  ON  o.adsh = n.adsh AND o.tag = n.tag AND o.ddate = n.ddate AND o.qtrs = n.qtrs AND o.uom IS NULL
+  AND ABS(CAST(n.value AS FLOAT64) - o.filed_value) <= 1e-9 * ABS(o.filed_value)
 WHERE n.is_consolidated
+  AND NOT (o.adsh IS NOT NULL AND o.right_value IS NULL)
   AND t.datatype = 'shares'

@@ -1,0 +1,61 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Flags filer scale errors that reach the dashboard: the same figure reported about 1,000x or 1,000,000x apart, and annual rows whose size contradicts their total assets."
+}
+
+WITH watched_tags AS (
+  SELECT tag FROM ${ref("sec_gold", "metric_map")}
+  UNION DISTINCT
+  SELECT tag FROM UNNEST([
+    'RevenuesNetOfInterestExpense', 'InsuranceRevenue', 'RegulatedAndUnregulatedOperatingRevenue',
+    'RealEstateRevenueNet', 'OperatingLeaseLeaseIncome', 'GrossInvestmentIncomeOperating',
+    'RevenueFromSaleOfGoods', 'InterestIncomeExpenseNet', 'NoninterestIncome', 'RevenueAndOperatingIncome'
+  ]) AS tag
+),
+f AS (
+  -- `value` is corrected and converted; one (uom, ddate, qtrs) has one rate, so ratios survive.
+  SELECT cik, tag, ddate_parsed, qtrs, uom, adsh, ABS(value) AS v
+  FROM ${ref("sec_silver", "financial_facts")}
+  WHERE ddate_parsed >= DATE '2021-01-01'
+    AND value != 0
+    AND tag IN (SELECT tag FROM watched_tags)
+),
+wide_groups AS (
+  SELECT cik, tag, ddate_parsed, qtrs, uom, MAX(v) AS biggest
+  FROM f
+  GROUP BY cik, tag, ddate_parsed, qtrs, uom
+  HAVING MAX(v) > 500 * MIN(v) AND MAX(v) >= 1e7
+),
+-- Checked and left alone: the earlier filer of these periods is a different company (reverse
+-- merger), and the two amounts happen to be about 1,000x apart.
+known AS (
+  SELECT * FROM UNNEST([
+    STRUCT(1083301 AS cik, 'NetCashProvidedByUsedInFinancingActivities' AS tag, DATE '2021-03-31' AS ddate_parsed),
+    STRUCT(1386044, 'NetCashProvidedByUsedInInvestingActivities', DATE '2025-06-30')
+  ])
+),
+cross_filing AS (
+  SELECT 'same figure about 1,000x apart in two filings' AS check_name,
+         f.cik, f.ddate_parsed, f.tag, f.adsh, f.v AS smaller, g.biggest AS larger
+  FROM f
+  JOIN wide_groups g USING (cik, tag, ddate_parsed, qtrs, uom)
+  LEFT JOIN known k
+    ON k.cik = f.cik AND k.tag = f.tag AND k.ddate_parsed = f.ddate_parsed
+  WHERE k.cik IS NULL
+    AND (ABS(g.biggest / f.v / 1000 - 1) < 0.006 OR ABS(g.biggest / f.v / 1000000 - 1) < 0.006)
+),
+within_row AS (
+  SELECT 'annual row inconsistent with total assets' AS check_name,
+         cik, ddate_parsed, IF(revenue > 1000 * assets, 'revenue', 'net_income') AS tag,
+         CAST(NULL AS STRING) AS adsh, assets AS smaller,
+         IF(revenue > 1000 * assets, revenue, ABS(net_income)) AS larger
+  FROM ${ref("sec_gold", "fact_financials")}
+  WHERE ddate_parsed >= DATE '2021-01-01'
+    AND assets > 0
+    AND ((revenue >= 1e8 AND revenue > 1000 * assets)
+      OR (ABS(net_income) >= 1e9 AND ABS(net_income) > 100 * assets))
+)
+SELECT * FROM cross_filing
+UNION ALL
+SELECT * FROM within_row

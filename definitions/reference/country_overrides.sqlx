@@ -1,0 +1,28 @@
+config {
+  type: "table",
+  schema: "sec_silver",
+  description: "Curated HQ country for large registrants where no filing in the SEC dataset carries a business-address country.",
+  assertions: {
+    uniqueKey: ["cik"]
+  }
+}
+
+-- Used only when every filing of the Enterprise has a NULL countryba (mart/dim_company_current).
+-- country_hq is the SEC business (or mailing) address, the same meaning as countryba.
+SELECT cik, country_hq, source, checked_on, notes
+FROM UNNEST([
+  STRUCT(1872195 AS cik, 'KY' AS country_hq, 'data.sec.gov/submissions/CIK0001872195.json' AS source, DATE '2026-12-27' AS checked_on,
+    'BULLISH: business address George Town, Cayman Islands (registered office c/o Maples)' AS notes),
+  STRUCT(1791942, 'NL', 'data.sec.gov/submissions/CIK0001791942.json', DATE '2026-12-27',
+    'JBS N.V.: business address Amstelveen, Netherlands. Operations are run from Brazil'),
+  STRUCT(1493318, 'IL', 'data.sec.gov/submissions/CIK0001493318.json', DATE '2026-12-27',
+    'eToro Group Ltd: business address Bnei Brak, Israel'),
+  STRUCT(1413447, 'NL', 'data.sec.gov/submissions/CIK0001413447.json', DATE '2026-12-27',
+    'NXP Semiconductors N.V.: mailing address Eindhoven, Netherlands'),
+  STRUCT(2035989, 'CH', 'data.sec.gov/submissions/CIK0002035989.json', DATE '2026-12-27',
+    'Amrize Ltd: business address Zug, Switzerland'),
+  STRUCT(2071668, 'NL', 'data.sec.gov/submissions/CIK0002071668.json', DATE '2026-12-27',
+    'Magnum Ice Cream Co N.V.: business address Amsterdam, Netherlands'),
+  STRUCT(1254699, 'US', 'data.sec.gov/submissions/CIK0001254699.json', DATE '2026-12-27',
+    'QVC Inc: business address West Chester, Pennsylvania')
+])
