@@ -428,9 +428,16 @@ def load_company_tickers():
         "https://www.sec.gov/files/company_tickers.json", headers=UA, timeout=60
     )
     r.raise_for_status()
+    # The row key is SEC's own ordering (main listing first for almost every company).
+    # BigQuery does not keep load order, so it has to be stored as a column.
     rows = [
-        {"cik": int(v["cik_str"]), "ticker": v["ticker"], "title": v["title"]}
-        for v in r.json().values()
+        {
+            "cik": int(v["cik_str"]),
+            "ticker": v["ticker"],
+            "title": v["title"],
+            "sec_rank": int(key),
+        }
+        for key, v in r.json().items()
     ]
     _load_ndjson(
         rows,
@@ -439,6 +446,7 @@ def load_company_tickers():
             bigquery.SchemaField("cik", "INT64"),
             bigquery.SchemaField("ticker", "STRING"),
             bigquery.SchemaField("title", "STRING"),
+            bigquery.SchemaField("sec_rank", "INT64"),
         ],
     )
 

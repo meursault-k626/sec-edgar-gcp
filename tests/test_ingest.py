@@ -320,14 +320,112 @@ def test_load_company_tickers_casts_cik_to_int(monkeypatch):
     monkeypatch.setattr(
         ingest,
         "_load_ndjson",
-        lambda rows, table, schema: captured.update(rows=rows, table=table),
+        lambda rows, table, schema: captured.update(
+            rows=rows, table=table, schema=schema
+        ),
     )
     ingest.load_company_tickers()
     assert captured["table"] == "company_tickers_stg"
     assert captured["rows"] == [
-        {"cik": 320193, "ticker": "AAPL", "title": "Apple Inc."},
-        {"cik": 789019, "ticker": "MSFT", "title": "MICROSOFT CORP"},
+        {"cik": 320193, "ticker": "AAPL", "title": "Apple Inc.", "sec_rank": 0},
+        {"cik": 789019, "ticker": "MSFT", "title": "MICROSOFT CORP", "sec_rank": 1},
     ]
+    assert [(f.name, f.field_type) for f in captured["schema"]] == [
+        ("cik", "INT64"),
+        ("ticker", "STRING"),
+        ("title", "STRING"),
+        ("sec_rank", "INT64"),
+    ]
+
+
+@responses.activate
+def test_load_company_tickers_preserves_sec_rank_across_multi_ticker_ciks(monkeypatch):
+    """SEC JSON keys encode primary-listing rank (e.g. CMCSA before CCZ, PRU before PFH)."""
+    responses.add(
+        responses.GET,
+        "https://www.sec.gov/files/company_tickers.json",
+        json={
+            "177": {"cik_str": 1166691, "ticker": "CMCSA", "title": "COMCAST CORP"},
+            "422": {
+                "cik_str": 1137774,
+                "ticker": "PRU",
+                "title": "PRUDENTIAL FINANCIAL INC",
+            },
+            "7686": {"cik_str": 1166691, "ticker": "CCZ", "title": "COMCAST CORP"},
+            "10295": {
+                "cik_str": 1137774,
+                "ticker": "PFH",
+                "title": "PRUDENTIAL FINANCIAL INC",
+            },
+        },
+    )
+    captured = {}
+    monkeypatch.setattr(
+        ingest,
+        "_load_ndjson",
+        lambda rows, table, schema: captured.update(
+            rows=rows, table=table, schema=schema
+        ),
+    )
+    ingest.load_company_tickers()
+    by_ticker = {r["ticker"]: r for r in captured["rows"]}
+    assert by_ticker["CMCSA"]["sec_rank"] == 177
+    assert by_ticker["CCZ"]["sec_rank"] == 7686
+    assert by_ticker["CMCSA"]["sec_rank"] < by_ticker["CCZ"]["sec_rank"]
+    assert by_ticker["PRU"]["sec_rank"] == 422
+    assert by_ticker["PFH"]["sec_rank"] == 10295
+    assert by_ticker["PRU"]["sec_rank"] < by_ticker["PFH"]["sec_rank"]
+
+
+@responses.activate
+def test_load_company_tickers_rejects_non_numeric_rank_key(monkeypatch):
+    responses.add(
+        responses.GET,
+        "https://www.sec.gov/files/company_tickers.json",
+        json={"bad": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}},
+    )
+    monkeypatch.setattr(ingest, "_load_ndjson", lambda *args, **kwargs: None)
+    with pytest.raises(ValueError):
+        ingest.load_company_tickers()
+
+
+@responses.activate
+def test_load_company_tickers_bigquery_load_config_replaces_schema(monkeypatch):
+    """WRITE_TRUNCATE with explicit schema replaces company_tickers_stg to add sec_rank."""
+    monkeypatch.setenv("BQ_PROJECT", "sec-edgar-gcp-01")
+    fake_bkt = MagicMock()
+    fake_bq = MagicMock()
+    monkeypatch.setattr(ingest, "_get_bkt", lambda: fake_bkt)
+    monkeypatch.setattr(ingest, "_get_bq", lambda: fake_bq)
+    responses.add(
+        responses.GET,
+        "https://www.sec.gov/files/company_tickers.json",
+        json={
+            "177": {"cik_str": 1166691, "ticker": "CMCSA", "title": "COMCAST CORP"},
+            "7686": {"cik_str": 1166691, "ticker": "CCZ", "title": "COMCAST CORP"},
+        },
+    )
+
+    ingest.load_company_tickers()
+
+    fake_bkt.blob.assert_called_once_with("raw/reference/company_tickers_stg.json")
+    uploaded_ndjson = fake_bkt.blob.return_value.upload_from_string.call_args.args[0]
+    assert '"sec_rank": 177' in uploaded_ndjson
+    assert '"sec_rank": 7686' in uploaded_ndjson
+
+    fake_bq.load_table_from_file.assert_called_once()
+    args, kwargs = fake_bq.load_table_from_file.call_args
+    assert args[1] == "sec-edgar-gcp-01.sec_staging.company_tickers_stg"
+    cfg = kwargs["job_config"]
+    assert cfg.source_format == bigquery.SourceFormat.NEWLINE_DELIMITED_JSON
+    assert cfg.write_disposition == bigquery.WriteDisposition.WRITE_TRUNCATE
+    assert [(f.name, f.field_type) for f in cfg.schema] == [
+        ("cik", "INT64"),
+        ("ticker", "STRING"),
+        ("title", "STRING"),
+        ("sec_rank", "INT64"),
+    ]
+    fake_bq.load_table_from_file.return_value.result.assert_called_once()
 
 
 # --- BigQuery staging & orchestration ----------------------------------------
