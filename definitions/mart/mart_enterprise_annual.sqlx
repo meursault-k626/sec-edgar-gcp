@@ -274,9 +274,9 @@ scorecard_dates AS (
   FROM newest_dates
 ),
 -- One main ticker per CIK, so the join below cannot fan out the (canonical_cik, ddate_parsed)
--- grain. SEC lists every share class, preferred issue and foreign OTC line per CIK, and
--- staging does not keep SEC's own order, so rank: no hyphen (BAC over BAC-PB), then not a
--- 5-letter foreign OTC symbol ending in F (NVO over NONOF), then shortest, then A-Z.
+-- grain. SEC lists several tickers per CIK and its file order (sec_rank) puts the main one
+-- first, except that a few preferred issues ('-P') and bankrupt 5-letter 'Q' symbols sit
+-- ahead of the live common stock, so those go last.
 main_ticker AS (
   SELECT cik, ticker
   FROM ${ref("sec_staging", "company_tickers_stg")}
@@ -284,9 +284,9 @@ main_ticker AS (
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY cik
     ORDER BY
-      STRPOS(ticker, '-') > 0,
-      LENGTH(ticker) = 5 AND ENDS_WITH(ticker, 'F'),
-      LENGTH(ticker),
+      STRPOS(ticker, '-P') > 0,
+      LENGTH(ticker) = 5 AND ENDS_WITH(ticker, 'Q'),
+      sec_rank ASC NULLS LAST,
       ticker
   ) = 1
 )
