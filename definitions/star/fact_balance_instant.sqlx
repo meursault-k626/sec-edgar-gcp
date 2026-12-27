@@ -1,7 +1,7 @@
 config {
   type: "table",
   schema: "sec_star",
-  description: "Balance sheet point-in-time instant fact table, one row per Enterprise instant: non-canonical Filer rows are suppressed where the Canonical Filer reports the same instant.",
+  description: "Balance sheet point-in-time instant fact table, one row per Enterprise instant: the Filer row that carries total assets wins, the Canonical Filer breaks ties.",
   bigquery: {
     partitionBy: "DATE_TRUNC(ddate_parsed, MONTH)",
     clusterBy: ["company_sk", "date_sk"]
@@ -28,24 +28,36 @@ WITH enterprise AS (
   WHERE g.assets IS NOT NULL OR g.equity IS NOT NULL
 ),
 deduped AS (
-  -- Enterprise overlap suppression -- same semantics as fact_financials_annual: a
-  -- non-canonical Filer row is dropped ONLY when the Canonical Filer reports the SAME
-  -- ddate_parsed. A predecessor instant with no canonical counterpart SURVIVES.
-  SELECT e.*
+  -- One row per Enterprise and date. A new parent's first 10-K often repeats an older year
+  -- with nothing but equity, so "the Canonical Filer always wins" threw away the old Filer's
+  -- complete balance sheet (BlackRock 2021 and 2022). The row with non-zero total assets
+  -- wins; between two such rows, the Canonical Filer wins. Zero counts as missing because
+  -- some new parents file assets = 0 for the shell they used to be.
+  -- Equity alone is filled from the Enterprise's other Filer when the winner has none: a
+  -- former partnership reports partners' capital, which has no equity tag (Calumet).
+  SELECT
+    e.*,
+    COALESCE(e.equity, FIRST_VALUE(e.equity IGNORE NULLS) OVER (
+      PARTITION BY e.canonical_cik, e.ddate_parsed
+      ORDER BY IF(e.cik = e.canonical_cik, 0, 1), e.cik
+      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+    )) AS enterprise_equity
   FROM enterprise e
-  WHERE e.cik = e.canonical_cik
-     OR NOT EXISTS (
-       SELECT 1
-       FROM enterprise c
-       WHERE c.cik          = e.canonical_cik
-         AND c.ddate_parsed = e.ddate_parsed
-     )
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY e.canonical_cik, e.ddate_parsed
+    ORDER BY
+      IF(COALESCE(e.assets, 0) != 0, 0, 1),
+      IF(e.revenue IS NOT NULL, 0, 1),
+      IF(e.cik = e.canonical_cik, 0, 1),
+      e.cik
+  ) = 1
 )
 SELECT
   c.company_sk,
   d.date_sk,
   g.ddate_parsed,
-  g.assets, g.liabilities, g.liabilities_source, g.equity, g.cash,
+  g.assets, g.liabilities, g.liabilities_source,
+  g.enterprise_equity AS equity, g.cash,
   g.current_assets, g.current_liabilities, g.retained_earnings, g.ppe_net,
   g.shares_outstanding,
   g.working_capital, g.current_ratio

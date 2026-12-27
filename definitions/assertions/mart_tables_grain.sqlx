@@ -1,7 +1,7 @@
 config {
   type: "assertion",
   schema: "sec_quarantine",
-  description: "Asserts grain uniqueness, single latest-year flags, and conservation across the Looker Studio sec_mart tables."
+  description: "Asserts grain uniqueness, single latest-year and yearly-row flags, one-year growth gaps, and conservation across the Looker Studio sec_mart tables."
 }
 
 -- (a) mart_enterprise_annual must be strictly unique on (canonical_cik, ddate_parsed).
@@ -95,3 +95,55 @@ SELECT
 FROM ${ref("sec_mart", "mart_restatement_tracker")}
 WHERE revision_delta_usd = 0 OR revision_delta_usd IS NULL
 GROUP BY 1, 2
+
+UNION ALL
+
+-- (h) Every Enterprise and calendar year with income data has exactly one is_fy_income_row,
+-- and one with balance data has exactly one is_fy_balance_row. The flagged row must itself
+-- hold the data it stands for.
+SELECT
+  'mart_enterprise_annual_fy_row_flags' AS check_name,
+  CONCAT(CAST(canonical_cik AS STRING), '|', CAST(fiscal_year AS STRING)) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_enterprise_annual")}
+GROUP BY 1, 2
+HAVING COUNTIF(is_fy_income_row) != IF(COUNTIF(revenue IS NOT NULL OR net_income IS NOT NULL) > 0, 1, 0)
+    OR COUNTIF(is_fy_balance_row) != IF(COUNTIF(
+         assets IS NOT NULL OR liabilities IS NOT NULL OR equity IS NOT NULL OR cash IS NOT NULL
+       ) > 0, 1, 0)
+    OR COUNTIF(is_fy_income_row AND revenue IS NULL AND net_income IS NULL) > 0
+    OR COUNTIF(is_fy_balance_row AND assets IS NULL AND liabilities IS NULL
+               AND equity IS NULL AND cash IS NULL) > 0
+
+UNION ALL
+
+-- (i) Every Enterprise has exactly one scorecard row. If that row holds income data it must be
+-- the year's is_fy_income_row, and an Enterprise with rows since 2021 must not get an older
+-- one (the dashboard would then show no scorecards).
+SELECT
+  'mart_enterprise_annual_scorecard_row' AS check_name,
+  CAST(canonical_cik AS STRING) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_enterprise_annual")}
+GROUP BY 1, 2
+HAVING COUNTIF(is_latest_scorecard_fy) != 1
+    OR COUNTIF(is_latest_scorecard_fy AND has_income_statement AND NOT is_fy_income_row) > 0
+    OR (MAX(ddate_parsed) >= DATE '2021-01-01'
+        AND COUNTIF(is_latest_scorecard_fy AND ddate_parsed < DATE '2021-01-01') > 0)
+
+UNION ALL
+
+-- (j) Growth is only shown against a period that ended 350-380 days earlier, and equals
+-- the ratio of the two revenues.
+SELECT
+  'mart_enterprise_annual_yoy_gap' AS check_name,
+  CONCAT(CAST(c.canonical_cik AS STRING), '|', CAST(c.ddate_parsed AS STRING)) AS offending_key,
+  COUNT(*) AS n
+FROM ${ref("sec_mart", "mart_enterprise_annual")} c
+LEFT JOIN ${ref("sec_mart", "mart_enterprise_annual")} p
+  ON  p.canonical_cik = c.canonical_cik
+  AND p.revenue > 0
+  AND DATE_DIFF(c.ddate_parsed, p.ddate_parsed, DAY) BETWEEN 350 AND 380
+WHERE c.yoy_revenue_growth IS NOT NULL
+GROUP BY 1, 2
+HAVING COUNTIF(ABS(c.yoy_revenue_growth - (c.revenue / p.revenue - 1)) < 1e-6 * (1 + ABS(c.yoy_revenue_growth))) = 0

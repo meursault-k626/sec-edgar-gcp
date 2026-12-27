@@ -162,6 +162,78 @@ combined AS (
     ON  a.canonical_cik = b.canonical_cik
     AND a.date_sk       = b.date_sk
 ),
+row_scores AS (
+  -- How much of an income statement and a balance sheet each row really holds. Counts are
+  -- compared inside one calendar year below, so a stray footnote value cannot win.
+  SELECT
+    c.*,
+    (c.revenue IS NOT NULL OR c.net_income IS NOT NULL) AS has_income,
+    (
+      c.assets IS NOT NULL OR c.liabilities IS NOT NULL
+      OR c.equity IS NOT NULL OR c.cash IS NOT NULL
+    ) AS has_balance,
+    -- Capped at 3: one or two filled fields means a footnote leak (RBC Bearings 04-30,
+    -- Lakeland 04-30), three or more means a real income statement.
+    LEAST(
+      IF(c.revenue IS NULL, 0, 1) + IF(c.net_income IS NULL, 0, 1)
+      + IF(c.operating_income IS NULL, 0, 1) + IF(c.pretax_income IS NULL, 0, 1)
+      + IF(c.operating_expenses IS NULL, 0, 1) + IF(c.operating_cash_flow IS NULL, 0, 1)
+      + IF(c.financing_cash_flow IS NULL, 0, 1) + IF(c.investing_cash_flow IS NULL, 0, 1)
+      + IF(c.eps_basic IS NULL, 0, 1),
+      3
+    ) AS income_fields,
+    IF(c.liabilities IS NULL, 0, 1) + IF(c.equity IS NULL, 0, 1)
+      + IF(c.cash IS NULL, 0, 1) AS balance_fields
+  FROM combined c
+),
+fiscal_year_rows AS (
+  -- One income row and one balance row per Enterprise and calendar year, so yearly charts
+  -- never add two periods. They can be different rows: after a blank-cheque merger the
+  -- income statement may end 11-30 and the year-end balance sheet 12-31.
+  SELECT
+    r.*,
+    r.has_income AND ROW_NUMBER() OVER (
+      PARTITION BY r.canonical_cik, EXTRACT(YEAR FROM r.ddate_parsed)
+      ORDER BY
+        IF(r.has_income, 0, 1),
+        r.income_fields DESC,
+        IF(r.revenue IS NOT NULL AND r.net_income IS NOT NULL, 0, 1),
+        IF(r.revenue IS NOT NULL, 0, 1),
+        IF(r.operating_cash_flow IS NOT NULL, 0, 1),
+        IF(r.assets IS NOT NULL OR r.equity IS NOT NULL, 0, 1),
+        r.ddate_parsed DESC
+    ) = 1 AS is_fy_income_row,
+    r.has_balance AND ROW_NUMBER() OVER (
+      PARTITION BY r.canonical_cik, EXTRACT(YEAR FROM r.ddate_parsed)
+      ORDER BY
+        IF(r.has_balance, 0, 1),
+        IF(r.has_income, 0, 1),
+        r.balance_fields DESC,
+        r.ddate_parsed DESC
+    ) = 1 AS is_fy_balance_row
+  FROM row_scores r
+),
+newest_dates AS (
+  SELECT
+    canonical_cik,
+    MAX(ddate_parsed)                               AS newest_date,
+    MAX(IF(is_fy_income_row, ddate_parsed, NULL))   AS newest_income_date
+  FROM fiscal_year_rows
+  GROUP BY canonical_cik
+),
+scorecard_dates AS (
+  -- The one date Page 2 scorecards show: the newest yearly income row, unless it is more
+  -- than 550 days older than the newest row or before the dashboard's 2021 start date.
+  SELECT
+    canonical_cik,
+    IF(
+      newest_income_date >= DATE '2021-01-01'
+      AND DATE_DIFF(newest_date, newest_income_date, DAY) <= 550,
+      newest_income_date,
+      newest_date
+    ) AS scorecard_date
+  FROM newest_dates
+),
 -- One main ticker per CIK, so the join below cannot fan out the (canonical_cik, ddate_parsed)
 -- grain. SEC lists every share class, preferred issue and foreign OTC line per CIK, and
 -- staging does not keep SEC's own order, so rank: no hyphen (BAC over BAC-PB), then not a
@@ -230,6 +302,12 @@ SELECT
     ) = 1
   )                                                      AS is_latest_income_fy,
 
+  -- One row per Enterprise and calendar year for yearly charts, and one per Enterprise for
+  -- the Page 2 scorecards (rules in fiscal_year_rows and scorecard_dates above)
+  c.is_fy_income_row,
+  c.is_fy_balance_row,
+  (c.ddate_parsed = s.scorecard_date)                    AS is_latest_scorecard_fy,
+
   -- Additive USD flow measures (prefer SUM()/SUM() in Looker Studio calculated ratios)
   c.revenue,
   c.net_income,
@@ -279,7 +357,9 @@ SELECT
   c.roa,
   c.roe,
   c.current_ratio
-FROM combined c
+FROM fiscal_year_rows c
+JOIN scorecard_dates s
+  ON c.canonical_cik = s.canonical_cik
 LEFT JOIN ${ref("sec_mart", "dim_company_current")} cur
   ON c.canonical_cik = cur.canonical_cik
 LEFT JOIN main_ticker t

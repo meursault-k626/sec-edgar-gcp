@@ -1,0 +1,65 @@
+config {
+  type: "assertion",
+  schema: "sec_quarantine",
+  description: "Asserts sec_gold.fact_financials never shows a broader or narrower tag's amount when the main tag's own latest filing reported a different amount for the metric (e.g. CME 2021 cash including clearing-house deposits)."
+}
+
+-- For each (cik, ddate_parsed, metric), take the newest annual filing that used the best tag.
+-- If that same filing also reported another tag of the metric with a different amount, the two
+-- tags measure different things for this company. Gold showing exactly the other amount means
+-- a later filing's lower-priority tag replaced the main one.
+-- Checks the three monetary metrics that fact_financials protects with the main-tag rule.
+WITH annual_facts AS (
+  -- One value per filing and tag (USD first), as in fact_financials.
+  SELECT f.cik, f.ddate_parsed, f.filed_date, f.adsh, m.metric, m.tag_priority, f.value
+  FROM ${ref("sec_silver", "financial_facts")} f
+  JOIN ${ref("sec_gold", "metric_map")} m USING (tag)
+  WHERE f.form_base IN ('10-K', '20-F', '40-F', '10-KT')
+    AND f.value_source IN ('AS_FILED', 'FX_DERIVED')
+    AND m.metric IN ('cash', 'equity', 'net_income')
+    AND f.qtrs = IF(m.metric = 'net_income', 4, 0)
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY f.adsh, f.ddate_parsed, f.tag
+    ORDER BY
+      CASE
+        WHEN f.uom = 'USD' THEN 0
+        WHEN f.value_source = 'AS_FILED' THEN 1
+        ELSE 2
+      END ASC,
+      f.version DESC,
+      f.uom ASC
+  ) = 1
+),
+main_filing AS (
+  SELECT cik, ddate_parsed, metric, adsh, tag_priority
+  FROM annual_facts
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY cik, ddate_parsed, metric
+    ORDER BY tag_priority ASC, filed_date DESC, adsh DESC
+  ) = 1
+),
+side_by_side AS (
+  -- All amounts that filing reported for the metric, main tag and other tags.
+  SELECT
+    f.cik, f.ddate_parsed, f.metric,
+    ARRAY_AGG(IF(f.tag_priority = mf.tag_priority, f.value, NULL) IGNORE NULLS) AS main_values,
+    ARRAY_AGG(IF(f.tag_priority > mf.tag_priority, f.value, NULL) IGNORE NULLS) AS other_values
+  FROM annual_facts f
+  JOIN main_filing mf USING (cik, ddate_parsed, metric, adsh)
+  GROUP BY f.cik, f.ddate_parsed, f.metric
+),
+gold_cells AS (
+  SELECT g.cik, g.ddate_parsed, cell.metric, cell.gold_value
+  FROM ${ref("sec_gold", "fact_financials")} g,
+  UNNEST([
+    STRUCT('cash' AS metric, g.cash AS gold_value),
+    ('equity', g.equity),
+    ('net_income', g.net_income)
+  ]) AS cell
+  WHERE cell.gold_value IS NOT NULL
+)
+SELECT g.cik, g.ddate_parsed, g.metric, g.gold_value
+FROM gold_cells g
+JOIN side_by_side s USING (cik, ddate_parsed, metric)
+WHERE g.gold_value IN UNNEST(s.other_values)
+  AND g.gold_value NOT IN UNNEST(s.main_values)

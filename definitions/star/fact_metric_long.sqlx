@@ -61,6 +61,60 @@ deduped_per_filing AS (
       version DESC,
       uom ASC
   ) = 1
+),
+tag_candidates AS (
+  -- Same rule as sec_gold.fact_financials: the best tag in the most recent filing versus the
+  -- best tag any filing used for this fact. Values can still differ from Gold, because this
+  -- table also holds 10-Q facts. is_latest_for_period may therefore mark an older filing.
+  SELECT
+    cik, ddate_parsed, metric, qtrs,
+    ARRAY_AGG(STRUCT(adsh, source_tag, value)
+              ORDER BY filed_date DESC, adsh DESC LIMIT 1)[OFFSET(0)]                   AS newest,
+    ARRAY_AGG(STRUCT(adsh, source_tag, value)
+              ORDER BY tag_priority ASC, filed_date DESC, adsh DESC LIMIT 1)[OFFSET(0)] AS main_tag
+  FROM deduped_per_filing
+  GROUP BY cik, ddate_parsed, metric, qtrs
+),
+same_filing_value AS (
+  -- What the filing that holds main_tag reported under the newer filing's (different) tag.
+  SELECT f.cik, f.ddate_parsed, f.metric, f.qtrs, f.value
+  FROM long_facts f
+  JOIN tag_candidates c
+    ON  f.cik          = c.cik
+    AND f.ddate_parsed = c.ddate_parsed
+    AND f.metric       = c.metric
+    AND f.qtrs         = c.qtrs
+    AND f.adsh         = c.main_tag.adsh
+    AND IF(f.source_tag = 'Equity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest', f.source_tag)
+      = IF(c.newest.source_tag = 'Equity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest', c.newest.source_tag)
+  WHERE c.newest.source_tag != c.main_tag.source_tag
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY f.cik, f.ddate_parsed, f.metric, f.qtrs
+    ORDER BY
+      IF(f.source_tag = c.newest.source_tag, 0, 1),
+      CASE
+        WHEN f.uom = 'USD' THEN 0
+        WHEN f.value_source = 'AS_FILED' THEN 1
+        WHEN f.value_source = 'FX_DERIVED' THEN 2
+        ELSE 3
+      END ASC,
+      f.version DESC,
+      f.uom ASC
+  ) = 1
+),
+chosen_filing AS (
+  -- Keep main_tag only when the gap between the two tags is bigger than the change since
+  -- (see sec_gold.fact_financials). No side-by-side evidence -> the newest filing stays.
+  SELECT
+    c.cik, c.ddate_parsed, c.metric, c.qtrs,
+    IF(
+      c.metric IN ('cash', 'equity', 'net_income', 'shares_outstanding')
+      AND ABS(c.newest.value - s.value) < ABS(s.value - c.main_tag.value),
+      c.main_tag.adsh,
+      c.newest.adsh
+    ) AS adsh
+  FROM tag_candidates c
+  LEFT JOIN same_filing_value s USING (cik, ddate_parsed, metric, qtrs)
 )
 SELECT
   ROW_NUMBER() OVER (ORDER BY l.cik, l.ddate_parsed, l.metric, l.qtrs, l.adsh) AS metric_fact_sk,
@@ -74,12 +128,14 @@ SELECT
   l.value AS value_usd,
   l.value_source,
   l.fx_rate_quality,
-  ROW_NUMBER() OVER (
-    PARTITION BY l.cik, l.ddate_parsed, l.metric, l.qtrs
-    ORDER BY l.filed_date DESC, l.adsh DESC
-  ) = 1 AS is_latest_for_period,
+  l.adsh = cf.adsh AS is_latest_for_period,
   COUNT(*) OVER (PARTITION BY l.cik, l.ddate_parsed, l.metric, l.qtrs) AS version_count
 FROM deduped_per_filing l
+JOIN chosen_filing cf
+  ON  l.cik          = cf.cik
+  AND l.ddate_parsed = cf.ddate_parsed
+  AND l.metric       = cf.metric
+  AND l.qtrs         = cf.qtrs
 JOIN ${ref("sec_star", "dim_company_scd2")} c
   ON  l.cik = c.cik
   AND l.ddate_parsed >= c.valid_from
